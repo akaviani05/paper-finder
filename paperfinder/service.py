@@ -113,6 +113,8 @@ def discover(store, client, options, *, source=None, progress=lambda message: No
         store.add(papers, overwrite=("s2", "crossref"))
     count = store.finish_discovery(ids, job_id, threshold=options["cited"], save=options["save"],
                                    citation_counts=citation_counts)
+    if detail.get("rate_limit_exhausted"):
+        raise ProviderError(detail["warning"], 429)
     result = {"discovered": len(ids), "matched": count, "saved": count if options["save"] else 0}
     return result | detail
 

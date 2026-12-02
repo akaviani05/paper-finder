@@ -17,6 +17,7 @@ CROSSREF = "https://api.crossref.org"
 S2 = "https://api.semanticscholar.org/graph/v1"
 UNPAYWALL = "https://api.unpaywall.org"
 MAX_RETRY_WAIT = 120
+S2_RETRY_DELAYS = (3, 6, 12, 24, 48, 96, 192)
 RETRYABLE = {408, 429, 500, 502, 503, 504}
 
 
@@ -24,6 +25,10 @@ class ProviderError(RuntimeError):
     def __init__(self, message, status=None):
         super().__init__(message)
         self.status = status
+
+
+class SemanticScholarRateLimitError(ProviderError):
+    """Every attempt in a Semantic Scholar request hit the rate limit."""
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -61,7 +66,7 @@ class Client:
     def wait_for_request(self, base):
         if base == S2:
             while wait := self.store.provider_wait(base, time.time(), self.s2_delay):
-                if wait > MAX_RETRY_WAIT:
+                if wait > S2_RETRY_DELAYS[-1]:
                     raise ProviderError(f"Semantic Scholar requested a cooldown. Retry in {int(wait) + 1} seconds.", 429)
                 time.sleep(wait)
         else:
@@ -85,7 +90,9 @@ class Client:
             headers["Content-Type"] = "application/json"
         body = json.dumps(payload).encode() if payload is not None else None
         host = urlsplit(base).hostname
-        for attempt in range(5):
+        attempts = len(S2_RETRY_DELAYS) + 1 if base == S2 else 5
+        rate_limited_attempts = 0
+        for attempt in range(attempts):
             self.wait_for_request(base)
             # ProxyHandler mutates the Request while opening a tunnel.
             request = Request(url, data=body, headers=headers)
@@ -113,12 +120,24 @@ class Client:
                 message = f"Could not reach {host}."
             except (ValueError, UnicodeError) as error:
                 raise ProviderError(f"{host} did not return valid JSON.") from error
-            delay = max(delay, 1.5 * 2**attempt + random.uniform(0, 0.6))
             if base == S2:
+                rate_limited_attempts += status == 429
+                if attempt < len(S2_RETRY_DELAYS):
+                    delay = max(delay, S2_RETRY_DELAYS[attempt])
                 self.store.defer_provider(base, time.time() + delay)
+                max_wait = S2_RETRY_DELAYS[-1]
+                if rate_limited_attempts == attempts:
+                    raise SemanticScholarRateLimitError(
+                        f"Semantic Scholar retries exhausted. HTTP 429 on all {attempts} attempts. "
+                        "Completed requests were cached.", 429
+                    )
+                if attempt == attempts - 1 and delay <= max_wait:
+                    raise ProviderError(f"Semantic Scholar retries exhausted. {message} Completed requests were cached.", status)
             else:
+                delay = max(delay, 1.5 * 2**attempt + random.uniform(0, 0.6))
                 self.next_request[base] = max(self.next_request[base], time.monotonic() + delay)
-            if attempt == 4 or delay > MAX_RETRY_WAIT:
+                max_wait = MAX_RETRY_WAIT
+            if attempt == attempts - 1 or delay > max_wait:
                 raise ProviderError(f"{message} Completed requests were cached. Retry in {int(delay) + 1} seconds.", status)
         raise AssertionError("request loop exhausted")
 
@@ -258,6 +277,7 @@ class Client:
                 updates[key] = hit[0]
         missing = [key for key in keys if key not in updates]
         failure = None
+        rate_limit_exhausted = False
         if not self.offline:
             for start in range(0, len(missing), 500):
                 batch = missing[start:start + 500]
@@ -270,6 +290,7 @@ class Client:
                         raise ProviderError("Semantic Scholar returned a mismatched batch.")
                 except ProviderError as error:
                     failure = str(error)
+                    rate_limit_exhausted = isinstance(error, SemanticScholarRateLimitError)
                     break
                 results = dict(zip(batch, values))
                 self.store.cache({"s2:" + key: value for key, value in results.items()})
@@ -289,7 +310,7 @@ class Client:
                 if url and not paper.get("pdf_url"):
                     paper["pdf_url"] = url
         crossref = {}
-        if fallback:
+        if fallback and not rate_limit_exhausted:
             identifiers = list(dict.fromkeys(paper["doi"] for paper in papers
                                               if paper.get("doi") and paper.get("s2") is None
                                               and paper.get("crossref") is None))
@@ -313,7 +334,7 @@ class Client:
                     paper["crossref"] = count
         return {"identifiers": len(keys), "matched": sum(bool(value) for value in updates.values()),
                 "cached": len(keys) - len(missing), "crossref_fallback": sum(bool(v) for v in crossref.values()),
-                "warning": failure}
+                "warning": failure, "rate_limit_exhausted": rate_limit_exhausted}
 
     def unpaywall_urls(self, identifier):
         urls = []

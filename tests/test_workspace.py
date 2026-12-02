@@ -9,7 +9,7 @@ from unittest.mock import patch
 from paperfinder.downloads import cache_pdf, public_endpoint
 from paperfinder.legacy import migrate
 from paperfinder.model import dblp_record, doi
-from paperfinder.providers import Client, CROSSREF, S2, ProviderError, crossref_batches
+from paperfinder.providers import Client, CROSSREF, S2, ProviderError, SemanticScholarRateLimitError, crossref_batches
 from paperfinder.service import add_paper, discover, perform_job
 from paperfinder.snapshot import build
 from paperfinder.store import Store
@@ -119,6 +119,19 @@ class WorkspaceTest(unittest.TestCase):
             message = perform_job(self.store, client, job_id, "discover", options, lambda _: None)
             self.assertIn("2 of 2 papers matched.", message)
             self.assertIn("429", message)
+
+    def test_discovery_skips_crossref_after_semantic_scholar_rate_limits_every_attempt(self):
+        client = Client(self.store)
+        options = {"query": "conf/stoc", "enrich": True}
+        records = [{"title": "A", "doi": "10.9999/a", "crossref": 7}]
+        job_id = self.store.queue("discover", options)
+        error = SemanticScholarRateLimitError("Semantic Scholar retries exhausted. HTTP 429 on all 8 attempts.", 429)
+        with (patch.object(client, "dblp", return_value=records),
+              patch.object(client, "fetch", side_effect=error),
+              patch.object(client, "crossref_ids") as crossref):
+            with self.assertRaisesRegex(ProviderError, "HTTP 429 on all 8 attempts"):
+                perform_job(self.store, client, job_id, "discover", options, lambda _: None)
+            crossref.assert_not_called()
 
     def test_migration_reads_legacy_and_preserves_later_changes(self):
         legacy = self.root / "legacy.sqlite"

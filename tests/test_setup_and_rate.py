@@ -9,7 +9,7 @@ from unittest.mock import patch
 from urllib.error import HTTPError
 
 from paperfinder.__main__ import parser
-from paperfinder.providers import Client, ProviderError, S2
+from paperfinder.providers import Client, ProviderError, S2, SemanticScholarRateLimitError
 from paperfinder.setup import download_snapshot, setup
 from paperfinder.store import Store
 
@@ -94,6 +94,29 @@ class SetupAndRateTest(unittest.TestCase):
             self.assertEqual([], second.fetch(S2, "/paper/batch", payload={"ids": ["ARXIV:2501.00001"]}))
         self.assertEqual([100.0, 107.0, 110.0], seen)
         self.assertIsNot(requests[0], requests[1])
+
+    def test_semantic_scholar_retries_through_192_seconds_and_resets_after_success(self):
+        now = [100.0]
+        seen = []
+        client = Client(self.store)
+
+        def respond(request, timeout):
+            seen.append(now[0])
+            if len(seen) == 8:
+                return io.BytesIO(b"[]")
+            raise HTTPError(request.full_url, 429, "Rate limited", Message(), io.BytesIO())
+
+        def advance(seconds):
+            now[0] += seconds
+
+        with (patch("paperfinder.providers.time.time", side_effect=lambda: now[0]),
+              patch("paperfinder.providers.time.sleep", side_effect=advance),
+              patch.object(client.opener, "open", side_effect=respond)):
+            self.assertEqual([], client.fetch(S2, "/paper/batch"))
+            with self.assertRaisesRegex(SemanticScholarRateLimitError, "HTTP 429 on all 8 attempts"):
+                client.fetch(S2, "/paper/batch")
+        expected = [3, 6, 12, 24, 48, 96, 192]
+        self.assertEqual(expected + [3] + expected, [second - first for first, second in zip(seen, seen[1:])])
 
     def test_long_cooldown_does_not_send_another_request(self):
         headers = Message()

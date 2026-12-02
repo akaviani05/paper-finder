@@ -4,8 +4,8 @@ const indexedTerms = new Map();
 const normalize = value => String(value ?? '').normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase();
 const tokens = value => normalize(value).match(/[\p{L}\p{N}]+/gu) || [];
 
-async function fetchJSON(path, {method = 'GET', body} = {}) {
-  const request = {method};
+async function fetchJSON(path, {method = 'GET', body, signal} = {}) {
+  const request = {method, signal};
   if (body !== undefined) {
     request.headers = {'Content-Type': 'application/json'};
     request.body = JSON.stringify(body);
@@ -35,11 +35,21 @@ function values(papers, sources) {
 function hasTerms(paper, terms) {
   if (!terms.length) return true;
   if (!indexedTerms.has(paper.id)) {
-    indexedTerms.set(paper.id, tokens([
+    indexedTerms.set(paper.id, [...new Set(tokens([
       paper.title, paper.authors, paper.venue, paper.doi, paper.abstract,
-    ].join(' ')));
+    ].join(' ')))].sort());
   }
-  return terms.every(term => indexedTerms.get(paper.id).some(word => word.startsWith(term)));
+  const words = indexedTerms.get(paper.id);
+  return terms.every(term => {
+    let start = 0;
+    let end = words.length;
+    while (start < end) {
+      const middle = Math.floor((start + end) / 2);
+      if (words[middle] < term) start = middle + 1;
+      else end = middle;
+    }
+    return words[start]?.startsWith(term);
+  });
 }
 
 const byCitations = (a, b) => (b.citations ?? -1) - (a.citations ?? -1);
@@ -52,14 +62,14 @@ const sorters = {
   added: (a, b) => (b.added || '').localeCompare(a.added || '') || b.id - a.id,
 };
 
-function staticList(papers, sources, config) {
-  const {scope, q, size, sort, source, tag, status, venue, pdf, cited} = config;
+function staticMatches(papers, sources, config) {
+  const {scope, q, sort, source, tag, status, venue, pdf, cited} = config;
   const from = config.from || 0;
   const to = config.to || 9999;
   const terms = tokens(q).slice(0, 25);
   const chosenSource = sources.find(entry => entry.id === source);
   const stream = chosenSource?.provider === 'dblp' && chosenSource.query.match(/^stream(?:id)?:(.+):$/i)?.[1];
-  const matches = papers.filter(paper => {
+  return papers.filter(paper => {
     if (!['catalog', 'source'].includes(scope) && !paper.saved) return false;
     if (['reading', 'finished', 'unread'].includes(scope) && paper.status !== scope) return false;
     if (scope === 'liked' && !paper.liked) return false;
@@ -73,8 +83,6 @@ function staticList(papers, sources, config) {
       (!config.from && !config.to || (paper.year && paper.year >= from && paper.year <= to)) &&
       hasTerms(paper, terms);
   }).sort((a, b) => sorters[sort](a, b) || a.id - b.id);
-  const page = Math.min(config.page, Math.max(1, Math.ceil(matches.length / size)));
-  return {items: matches.slice((page - 1) * size, page * size), count: matches.length, size, page};
 }
 
 function staticAdapter(snapshot) {
@@ -85,6 +93,7 @@ function staticAdapter(snapshot) {
     paper.id, {...paper, ...store.patches[paper.id]},
   ]));
   const sources = store.sources;
+  let cachedList;
   function persist() {
     try { localStorage.setItem(key, JSON.stringify(store)); }
     catch { throw new Error('Browser storage is full or unavailable.'); }
@@ -101,6 +110,7 @@ function staticAdapter(snapshot) {
     store.patches[id] = {...store.patches[id], ...patch};
     persist();
     all.set(id, {...current, ...patch});
+    cachedList = null;
     return all.get(id);
   }
   function add(data) {
@@ -120,6 +130,7 @@ function staticAdapter(snapshot) {
     store.local.push(record);
     persist();
     all.set(id, record);
+    cachedList = null;
     return record;
   }
   function source(data, id) {
@@ -134,11 +145,20 @@ function staticAdapter(snapshot) {
     if (index >= 0) sources[index] = record;
     else sources.push(record);
     persist();
+    cachedList = null;
     return record;
   }
   return {
     overview: async () => values([...all.values()], sources),
-    list: async config => staticList([...all.values()], sources, config),
+    list: async ({page, size, ...config}) => {
+      const query = JSON.stringify(config);
+      if (cachedList?.query !== query) {
+        cachedList = {query, matches: staticMatches([...all.values()], sources, config)};
+      }
+      const {matches} = cachedList;
+      page = Math.min(page, Math.max(1, Math.ceil(matches.length / size)));
+      return {items: matches.slice((page - 1) * size, page * size), count: matches.length, size, page};
+    },
     paper: async id => paper(id), change: async (id, patch) => change(id, patch),
     add: async data => add(data), source: async (data, id) => source(data, id),
     jobs: async () => [],
@@ -156,8 +176,8 @@ export async function connect() {
   return {
     ...runtime, static: false,
     overview: () => fetchJSON('api/overview'),
-    list: config => fetchJSON('api/papers?' + new URLSearchParams(Object.entries(config)
-      .filter(([, value]) => value !== '' && value !== null && value !== undefined && value !== false))),
+    list: (config, signal) => fetchJSON('api/papers?' + new URLSearchParams(Object.entries(config)
+      .filter(([, value]) => value !== '' && value !== null && value !== undefined && value !== false)), {signal}),
     paper: id => fetchJSON('api/papers/' + id), change: (id, data) => patch('api/papers/' + id, data),
     add: data => post('api/papers', data),
     source: (data, id) => id ? patch('api/sources/' + id, data) : post('api/sources', data),

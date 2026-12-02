@@ -21,11 +21,12 @@ const filters = ['from', 'to', 'cited', 'venue', 'status', 'tag', 'pdf'];
 const app = {
   mode: 'library', source: null, job: null, list: freshList(), detail: null,
   chosen: null, result: null, jobs: [], overview: {counts: {}, sources: [], tags: []},
-  filtersOpen: false, requested: 0, detailRequest: 0, notes: new Map(),
+  filtersOpen: false, detailRequest: 0, notes: new Map(),
   watched: new Map(), initialized: false,
 };
 let adapter;
 let searchTimer;
+let listRequest;
 let jobTimer;
 let toastTimer;
 let saving = false;
@@ -177,7 +178,7 @@ function renderList() {
         <div class="list-heading"><h2>${title}</h2><span id="results-count" class="results-count" aria-live="polite"></span></div>
         <div class="toolbar">
           <label class="search-field">${icon('search', 19)}<input type="search" id="paper-search" aria-label="Search papers"
-            autocomplete="off" placeholder="Title, author, or DOI…" value="${esc(list.q)}"><kbd>/</kbd></label>
+            autocomplete="off" maxlength="400" placeholder="Title, author, or DOI…" value="${esc(list.q)}"><kbd>/</kbd></label>
           ${action('Filters', 'sliders-horizontal', 'toggle-filters', 'filter-button', 'id="filter-button" aria-controls="filters-panel"')}
           <label class="sort-field"><span class="sr-only">Sort papers</span>
             <select id="sort">${Object.entries(sorts).map(([value, name]) =>
@@ -196,8 +197,10 @@ function renderList() {
   $('filter-button').classList.toggle('active', filters.some(key => app.list[key]));
   $('paper-search').addEventListener('input', event => {
     clearTimeout(searchTimer);
-    const value = event.target.value;
-    searchTimer = setTimeout(() => { app.list.q = value; app.list.page = 1; loadList(); }, 155);
+    listRequest?.abort();
+    app.list.q = event.target.value;
+    app.list.page = 1;
+    searchTimer = setTimeout(loadList, 120);
   });
   $('sort').addEventListener('change', event => {
     app.list.sort = event.target.value;
@@ -236,14 +239,25 @@ function showRows() {
   $('pagination').innerHTML = count ? `<div class="pagination"><span>${format((page - 1) * size + 1)}–${format(Math.min(page * size, count))}
     of ${format(count)}</span><div class="page-actions">
     ${action('Previous', 'chevron-left', 'previous', '', page <= 1 ? 'disabled' : '')}
+    <form id="page-form" class="page-jump">
+      <input id="page-number" name="page" type="number" inputmode="numeric" min="1" max="${pages}" required
+        value="${page}" style="--page-digits: ${String(pages).length}" aria-label="Page number" aria-describedby="page-total-description">
+      <span id="page-total" aria-hidden="true">/ ${format(pages)}</span>
+      <span id="page-total-description" class="sr-only">of ${format(pages)} pages</span>
+      <button type="submit" class="button" aria-label="Go to page">Go</button>
+    </form>
     ${action('Next', 'chevron-right', 'next', '', page >= pages ? 'disabled' : '')}</div></div>` : '';
 }
 
 async function loadList({preserve = false} = {}) {
-  const request = ++app.requested;
+  clearTimeout(searchTimer);
+  listRequest?.abort();
+  const controller = new AbortController();
+  listRequest = controller;
   try {
-    const data = await adapter.list({...app.list, scope: app.mode, source: app.source, job: app.job, pdf: app.list.pdf ? '1' : false});
-    if (request !== app.requested || app.mode === 'discover') return;
+    const data = await adapter.list({...app.list, scope: app.mode, source: app.source, job: app.job,
+      pdf: app.list.pdf ? '1' : false}, controller.signal);
+    if (controller.signal.aborted) return;
     app.result = data;
     app.list.page = data.page;
     const visible = data.items.some(paper => paper.id === app.chosen);
@@ -251,11 +265,13 @@ async function loadList({preserve = false} = {}) {
       app.chosen = data.items[0]?.id ?? null;
       app.detail = null;
     }
+    const pageFocused = document.activeElement?.closest('#page-form');
     showRows();
+    if (pageFocused) $('page-number')?.focus({preventScroll: true});
     if (!app.chosen) { renderDetail(); return; }
     if (!app.detail || app.detail.id !== app.chosen) await openPaper(app.chosen);
   } catch (error) {
-    if (request === app.requested) {
+    if (!controller.signal.aborted) {
       $('paper-rows').innerHTML = `<div class="empty">${esc(error.message)}</div>`;
     }
   }
@@ -358,7 +374,7 @@ async function refreshOverview() {
 
 function changeView(view, id, preset = {}) {
   clearTimeout(searchTimer);
-  app.requested++;
+  listRequest?.abort();
   app.detailRequest++;
   app.mode = view;
   app.source = view === 'source' ? id : null;
@@ -626,8 +642,11 @@ const actions = {
     $('paper-search').value = '';
     actions['reset-filters']();
   },
-  next: () => { app.list.page++; loadList(); },
-  previous: () => { app.list.page--; loadList(); },
+  next: () => {
+    app.list.page = Math.min(app.list.page + 1, Math.ceil(app.result.count / app.result.size));
+    loadList();
+  },
+  previous: () => { app.list.page = Math.max(1, app.list.page - 1); loadList(); },
   'like-row': button => {
     const paper = app.result.items.find(item => item.id === Number(button.dataset.id));
     return changePaper(paper, {liked: !paper.liked, ...(!paper.liked ? {saved: true} : {})});
@@ -704,7 +723,10 @@ document.addEventListener('submit', event => {
   event.preventDefault();
   const form = event.target;
   const data = Object.fromEntries(new FormData(form));
-  if (form.id === 'filters-panel') {
+  if (form.id === 'page-form') {
+    app.list.page = form.elements.page.valueAsNumber;
+    loadList();
+  } else if (form.id === 'filters-panel') {
     if (data.from && data.to && Number(data.from) > Number(data.to)) {
       toast('The start year must be before the end year.', true);
       return;

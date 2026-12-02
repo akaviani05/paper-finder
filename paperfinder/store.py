@@ -25,6 +25,7 @@ ORDER = {
     "added": "p.added DESC, p.id DESC",
 }
 LOCAL_DBLP_JOB = "kind='discover' AND json_extract(params,'$.provider')='dblp'"
+MATERIALIZED = "MATERIALIZED" if sqlite3.sqlite_version_info >= (3, 35) else ""
 
 
 def writable_path(path):
@@ -181,16 +182,38 @@ class Store:
             conditions.append("(p.legacy_pdf IS NOT NULL OR p.pdf_url IS NOT NULL "
                               "OR p.pdf_cached IS NOT NULL)")
         where = " WHERE " + " AND ".join(conditions) if conditions else ""
+        fields = """p.id,p.title,p.authors,p.year,p.venue,p.citations,p.status,p.liked,p.saved,
+                    (p.legacy_pdf IS NOT NULL OR p.pdf_cached IS NOT NULL) AS cached_pdf,
+                    (p.pdf_url IS NOT NULL) AS has_pdf"""
+        order = f"{ORDER[sort]}, p.id"
         with self.connection() as conn:
-            count = conn.execute(f"SELECT count(*) FROM {table}{where}", params).fetchone()[0]
+            if words:
+                # Count and sort the same FTS matches, then read the display fields only for the page.
+                extra = {"title": ",p.title", "added": ",p.added"}.get(sort, "")
+                rows = conn.execute(f"""
+                    WITH matches AS {MATERIALIZED} (
+                        SELECT p.id,p.citations,p.year{extra} FROM {table}{where}
+                    ), total AS (
+                        SELECT count(*) AS n FROM matches
+                    ), results AS (
+                        SELECT p.id FROM matches AS p ORDER BY {order} LIMIT ?
+                        OFFSET (SELECT min(?, max(0, (n-1)/?))*? FROM total)
+                    )
+                    SELECT {fields},total.n FROM total LEFT JOIN results ON TRUE
+                    LEFT JOIN papers AS p ON p.id=results.id ORDER BY {order}
+                """, (*params, size, page - 1, size, size)).fetchall()
+                count = rows[0]["n"]
+                rows = [{key: row[key] for key in row.keys() if key != "n"}
+                        for row in rows if row["id"] is not None]
+            else:
+                conn.execute("BEGIN")
+                count = conn.execute(f"SELECT count(*) FROM {table}{where}", params).fetchone()[0]
+                offset = min(page - 1, max(0, (count - 1) // size)) * size
+                rows = [dict(row) for row in conn.execute(f"""
+                    SELECT {fields} FROM {table}{where} ORDER BY {order} LIMIT ? OFFSET ?
+                """, (*params, size, offset))]
             page = min(page, max(1, (count + size - 1) // size))
-            rows = conn.execute(f"""
-                SELECT p.id,p.title,p.authors,p.year,p.venue,p.citations,p.status,p.liked,p.saved,
-                       (p.legacy_pdf IS NOT NULL OR p.pdf_cached IS NOT NULL) AS cached_pdf,
-                       (p.pdf_url IS NOT NULL) AS has_pdf
-                FROM {table}{where} ORDER BY {ORDER[sort]}, p.id LIMIT ? OFFSET ?
-            """, (*params, size, (page - 1) * size)).fetchall()
-            return {"items": [dict(row) for row in rows], "count": count, "size": size, "page": page}
+            return {"items": rows, "count": count, "size": size, "page": page}
 
     def paper(self, paper_id):
         with self.connection() as conn:

@@ -6,13 +6,16 @@ import socket
 import ssl
 import tempfile
 import time
-from urllib.parse import urljoin, urlsplit
+from html.parser import HTMLParser
+from urllib.parse import quote, urljoin, urlsplit
 
 from .model import http_url
 from .providers import ProviderError
 
 MAX_PDF = 64 * 1024 * 1024
 CHUNK = 64 * 1024
+MAX_LANDING_PAGE = 1024 * 1024
+SCIHUB_ORIGIN = "https://sci-hub.se"
 # These public hosts can be resolved by the configured HTTP proxy when the
 # machine has no external DNS. Other hosts require local validation and pinning.
 PROXY_DNS_HOSTS = {
@@ -80,7 +83,36 @@ def copy_pdf(response, target, deadline):
         raise ProviderError("PDF download was incomplete.")
 
 
-def fetch_pdf(url, target, proxy):
+class PDFEmbed(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.url = None
+
+    def handle_starttag(self, tag, attrs):
+        if self.url or tag not in ("embed", "iframe", "object"):
+            return
+        attrs = dict(attrs)
+        url = attrs.get("data" if tag == "object" else "src")
+        if url and (attrs.get("id") == "pdf" or attrs.get("type") == "application/pdf"
+                    or urlsplit(url).path.lower().endswith(".pdf")):
+            self.url = url
+
+
+def embedded_pdf(response, deadline):
+    page = bytearray()
+    while chunk := response.read1(CHUNK):
+        page.extend(chunk)
+        if len(page) > MAX_LANDING_PAGE or time.monotonic() > deadline:
+            raise ProviderError("Sci-Hub's response exceeded the size or time limit.")
+    parser = PDFEmbed()
+    parser.feed(page.decode("utf-8", errors="replace"))
+    parser.close()
+    if not parser.url:
+        raise ProviderError("Sci-Hub did not return a PDF for this DOI.")
+    return parser.url
+
+
+def fetch_pdf(url, target, proxy, *, scihub=False):
     deadline = time.monotonic() + 90
     for _ in range(6):
         if not http_url(url):
@@ -94,13 +126,18 @@ def fetch_pdf(url, target, proxy):
             path = parts.path or "/"
             if parts.query:
                 path += "?" + parts.query
-            conn.request("GET", path, headers={"Accept": "application/pdf", "User-Agent": "PaperFinder/1.0"})
+            accept = "application/pdf, text/html" if scihub else "application/pdf"
+            conn.request("GET", path, headers={"Accept": accept, "User-Agent": "PaperFinder/1.0"})
             with conn.getresponse() as response:
                 if response.status in (301, 302, 303, 307, 308) and response.getheader("Location"):
                     url = urljoin(url, response.getheader("Location"))
                     continue
                 if response.status != 200:
                     raise ProviderError(f"The PDF host returned HTTP {response.status}.")
+                if scihub and response.getheader("Content-Type", "").partition(";")[0].strip().lower() == "text/html":
+                    url = urljoin(url, embedded_pdf(response, deadline))
+                    scihub = False
+                    continue
                 copy_pdf(response, target, deadline)
                 return
         finally:
@@ -120,16 +157,16 @@ def cache_pdf(store, client, paper_id):
     last_error = None
     seen = set()
 
-    def try_urls(urls):
+    def try_urls(urls, *, scihub=False):
         nonlocal last_error
         for url in filter(None, urls):
-            if url in seen or len(seen) >= 5:
+            if url in seen or (not scihub and len(seen) >= 5):
                 continue
             seen.add(url)
             try:
                 with tempfile.NamedTemporaryFile(dir=store.pdf_dir) as temporary:
                     # Publish the verified file atomically on the same filesystem.
-                    fetch_pdf(url, temporary, client.proxy)
+                    fetch_pdf(url, temporary, client.proxy, scihub=scihub)
                     temporary.flush()
                     try:
                         os.link(temporary.name, target)
@@ -153,6 +190,11 @@ def cache_pdf(store, client, paper_id):
         paper["pdf_url"] = None
         client.enrich([paper])
         if try_urls(known_urls()) or try_urls(client.unpaywall_urls(paper["doi"])):
+            return target
+    mirror = os.environ.get("PAPERFINDER_SCIHUB_URL", SCIHUB_ORIGIN).rstrip("/")
+    if mirror and paper["doi"]:
+        url = f'{mirror}/{quote(paper["doi"], safe="/")}'
+        if try_urls((url,), scihub=True):
             return target
     if last_error:
         raise ProviderError(f"Could not cache the PDF. {last_error}")

@@ -1,4 +1,5 @@
 import hashlib
+import io
 import json
 import sqlite3
 import tempfile
@@ -6,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from paperfinder.downloads import cache_pdf, public_endpoint
+from paperfinder.downloads import cache_pdf, fetch_pdf, public_endpoint
 from paperfinder.legacy import migrate
 from paperfinder.model import dblp_record, doi
 from paperfinder.providers import Client, CROSSREF, S2, ProviderError, SemanticScholarRateLimitError, crossref_batches
@@ -198,13 +199,70 @@ class WorkspaceTest(unittest.TestCase):
     def test_pdf_prefers_known_arxiv_and_is_cached(self):
         paper_id = add_paper(self.store, self.client, {"title": "A public paper", "arxiv": "2401.00001v2"})
         client = Client(self.store)
-        with patch("paperfinder.downloads.fetch_pdf", side_effect=lambda url, target, proxy: target.write(b"%PDF-1.6\n%%EOF")) as fetch:
+        def download(url, target, proxy, *, scihub):
+            self.assertFalse(scihub)
+            target.write(b"%PDF-1.6\n%%EOF")
+
+        with patch("paperfinder.downloads.fetch_pdf", side_effect=download) as fetch:
             result = cache_pdf(self.store, client, paper_id)
         self.assertEqual("https://arxiv.org/pdf/2401.00001", fetch.call_args.args[0])
         self.assertEqual(b"%PDF-1.6\n%%EOF", result.read_bytes())
         self.assertEqual(result, cache_pdf(self.store, self.client, paper_id))
         with self.assertRaises(ProviderError):
             public_endpoint("127.0.0.1")
+
+    def test_scihub_runs_after_open_pdf_candidates(self):
+        [paper_id] = self.store.add([{"title": "Fallback paper", "doi": "10.9999/test#v2",
+                                     "pdf_url": "https://publisher.example/missing.pdf"}])
+        client = Client(self.store)
+        open_urls = [f"https://repository.example/{i}.pdf" for i in range(4)]
+        attempts = []
+
+        def download(url, target, proxy, *, scihub):
+            attempts.append(url)
+            if not scihub:
+                raise ProviderError("PDF unavailable.")
+            target.write(b"%PDF-1.6\n%%EOF")
+
+        with (patch.dict("os.environ", {"PAPERFINDER_SCIHUB_URL": "https://mirror.example/"}),
+              patch.object(client, "enrich"), patch.object(client, "unpaywall_urls", return_value=open_urls),
+              patch("paperfinder.downloads.fetch_pdf", side_effect=download)):
+            result = cache_pdf(self.store, client, paper_id)
+        self.assertEqual(["https://publisher.example/missing.pdf", *open_urls,
+                          "https://mirror.example/10.9999/test%23v2"], attempts)
+        self.assertEqual(b"%PDF-1.6\n%%EOF", result.read_bytes())
+
+    def test_scihub_resolves_embedded_pdf_through_checked_https(self):
+        class Response(io.BytesIO):
+            status = 200
+
+            def __init__(self, content, content_type):
+                super().__init__(content)
+                self.content_type = content_type
+
+            def getheader(self, name, default=None):
+                return self.content_type if name == "Content-Type" else default
+
+        with (patch("paperfinder.downloads.public_endpoint") as endpoint,
+              patch("paperfinder.downloads.PinnedHTTPS") as connection):
+            connection.return_value.getresponse.side_effect = [
+                Response(b'<embed id="pdf" src="//files.example/paper.pdf#page=1">', "text/html; charset=utf-8"),
+                Response(b"%PDF-1.6\n%%EOF", "application/pdf"),
+            ]
+            result = io.BytesIO()
+            fetch_pdf("https://mirror.example/10.9999/test", result, None, scihub=True)
+        self.assertEqual(["mirror.example", "files.example"], [call.args[0] for call in endpoint.call_args_list])
+        self.assertEqual(b"%PDF-1.6\n%%EOF", result.getvalue())
+
+    def test_full_text_paging_clamps_to_last_filtered_page(self):
+        ids = self.store.add([{"title": title, "local_key": title} for title in
+                              ("Graph C", "Graph A", "Graph B", "Graph D", "Unrelated")], saved=True)
+        self.store.change(ids[3], {"saved": False})
+        result = self.store.list({"q": "gra", "sort": "title", "size": 2, "page": 99})
+        self.assertEqual((3, 2), (result["count"], result["page"]))
+        self.assertEqual([ids[0]], [paper["id"] for paper in result["items"]])
+        empty = self.store.list({"q": "missing", "page": 10})
+        self.assertEqual((0, 1, []), (empty["count"], empty["page"], empty["items"]))
 
     def test_portable_snapshot_omits_private_state_by_default(self):
         paper_id = add_paper(self.store, self.client, {"title": "Graph theory"})

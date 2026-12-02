@@ -261,11 +261,18 @@ kbd {
 .status-finished i { background: #559058; }
 .like { width: 30px; height: 34px; }
 .pagination {
-  display: flex; justify-content: space-between; gap: 8px; align-items: center;
+  display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; align-items: center;
   padding: 11px 13px; border-top: 1px solid var(--line-soft); color: var(--muted); font-size: 12px;
 }
-.page-actions { display: flex; gap: 5px; }
+.page-actions, .page-jump { display: flex; align-items: center; gap: 5px; }
 .page-actions .button { min-height: 31px; font-size: 11px; padding: 0 7px; }
+.page-jump { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.page-jump input {
+  appearance: textfield; width: calc(max(2, var(--page-digits)) * 1ch + 14px); height: 31px;
+  padding: 0 5px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface);
+  color: var(--ink); font: inherit; text-align: center;
+}
+.page-jump input::-webkit-inner-spin-button { appearance: none; }
 .page-actions [data-action=next] svg { order: 2; }
 .empty { display: grid; justify-items: center; gap: 8px; padding: 39px 15px; color: var(--muted); text-align: center; }
 .empty strong, .empty h1 { color: var(--ink); }

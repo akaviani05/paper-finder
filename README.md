@@ -4,7 +4,7 @@ PaperFinder is a self-hosted research library. Find papers across fields, organi
 
 ## Setup
 
-Requires Python 3.11+ with SQLite FTS5. Install curl if you want to download the optional DBLP snapshot. Python and the browser handle the rest.
+Requires Python 3.10+ with SQLite FTS5. Install curl if you want to download the optional DBLP snapshot. Python and the browser handle the rest.
 
 ~~~sh
 ./install.sh

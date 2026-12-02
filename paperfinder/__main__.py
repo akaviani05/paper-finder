@@ -189,8 +189,8 @@ def main():
     cli = parser()
     args = cli.parse_args()
     try:
-        if sys.version_info < (3, 11):
-            raise ValueError("PaperFinder requires Python 3.11 or later.")
+        if sys.version_info < (3, 10):
+            raise ValueError("PaperFinder requires Python 3.10 or later.")
         if args.proxy:
             if "://" not in args.proxy:
                 args.proxy = "http://" + args.proxy

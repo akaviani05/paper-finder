@@ -2,7 +2,7 @@
 
 ## Runtime and setup
 
-Run from the root of the standalone repository. PaperFinder uses Python 3.11+, SQLite with FTS5, and browser-native JavaScript and CSS. curl is used only by the optional DBLP installer.
+Run from the root of the standalone repository. PaperFinder uses Python 3.10+, SQLite with FTS5, and browser-native JavaScript and CSS. curl is used only by the optional DBLP installer.
 
 | Command | Purpose |
 | --- | --- |

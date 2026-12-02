@@ -1,5 +1,6 @@
 /data/
 /dist/
+/install-systemd.sh
 /.venv/
 .env
 .env.*

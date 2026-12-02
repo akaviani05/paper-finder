@@ -561,6 +561,55 @@ function showDialog(title, body, submitLabel, handler) {
   });
 }
 
+function tagsDialog(paper) {
+  const selected = new Set((paper.tags || []).map(tag => tag.name));
+  const known = [...new Set([...app.overview.tags, ...selected])];
+  showDialog('Edit tags', `<div id="selected-tags" class="selected-tags" role="group" aria-label="Selected tags"></div>
+    ${known.length ? `<div class="tag-picker">
+      <label>Existing tag<select id="existing-tag"></select></label>
+      <button class="button" type="button" id="add-existing-tag" disabled>Add</button>
+    </div>` : ''}
+    <label>New tags<input name="tags" maxlength="3200" placeholder="Graphs, data structures"
+      aria-describedby="new-tags-hint"></label>
+    <p class="hint" id="new-tags-hint">Separate new tags with commas.</p>`, 'Save tags', data => {
+    const newTags = data.tags.split(',').map(value => value.trim()).filter(Boolean);
+    return changePaper(paper, {tags: [...new Set([...selected, ...newTags])], saved: true}, 'Tags saved.');
+  });
+
+  const chips = $('selected-tags');
+  const picker = $('existing-tag');
+  const add = $('add-existing-tag');
+  const render = () => {
+    chips.hidden = !selected.size;
+    chips.innerHTML = [...selected].map((tag, index) => `<button class="meta-pill tag-button" type="button"
+      data-index="${index}" aria-label="Remove tag ${esc(tag)}"><span>${esc(tag)}</span>${icon('x', 13)}</button>`).join('');
+    if (picker) {
+      const choice = picker.value;
+      const available = known.filter(tag => !selected.has(tag));
+      picker.replaceChildren(new Option(available.length ? 'Choose a tag' : 'All existing tags added', ''),
+        ...available.map(tag => new Option(tag, tag)));
+      if (available.includes(choice)) picker.value = choice;
+      add.disabled = !picker.value;
+    }
+  };
+  picker?.addEventListener('change', () => { add.disabled = !picker.value; });
+  add?.addEventListener('click', () => {
+    if (!picker.value) return;
+    selected.add(picker.value);
+    render();
+    picker.focus();
+  });
+  chips.addEventListener('click', event => {
+    const chip = event.target.closest('button');
+    if (!chip) return;
+    const index = Number(chip.dataset.index);
+    selected.delete([...selected][index]);
+    render();
+    (chips.children[index] || chips.lastElementChild || picker).focus();
+  });
+  render();
+}
+
 function addDialog() {
   showDialog('Add a paper', `<label>DOI<input name="doi" maxlength="600" placeholder="10.1145/…"></label>
     <p class="hint">${adapter.static ? 'Enter a title to save the paper in this browser.' :
@@ -663,14 +712,7 @@ const actions = {
   'edit-source': () => sourceDialog(activeSource()),
   'sync-source': async () => { await queue(adapter.sync(app.source), {kind: 'discover'}); changeView('discover'); },
   'filter-tag': button => changeView('catalog', null, {tag: button.dataset.tag}),
-  'edit-tags': () => {
-    const paper = app.detail;
-    showDialog('Edit tags', `<label>Tags<input name="tags" maxlength="3200"
-      value="${esc(paper.tags.map(tag => tag.name).join(', '))}" placeholder="Graphs, data structures"></label>
-      <p class="hint">Separate tags with commas.</p>`, 'Save tags', data => changePaper(paper, {
-      tags: data.tags.split(',').map(value => value.trim()).filter(Boolean), saved: true,
-    }, 'Tags saved.'));
-  },
+  'edit-tags': () => tagsDialog(app.detail),
   'pdf-url': () => {
     const paper = app.detail;
     showDialog('Set PDF URL', `<label>Direct PDF URL<input name="pdf_url" type="url" maxlength="2000"

@@ -391,6 +391,14 @@ dialog::backdrop { background: #172a1c51; }
 .dialog-heading, .dialog-actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .dialog-heading h2 { font-size: 22px; letter-spacing: -.025em; }
 .dialog-actions { justify-content: flex-end; }
+.selected-tags { display: flex; flex-wrap: wrap; gap: 6px; }
+.selected-tags .tag-button {
+  display: inline-flex; align-items: center; gap: 6px; min-height: 28px;
+  padding: 3px 8px; text-align: left; font-size: 12px;
+}
+.selected-tags .tag-button span, .tag-picker label { min-width: 0; }
+.tag-picker { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 8px; }
+.tag-picker .button { min-height: 35px; }
 
 .discover-layout { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 16px; align-items: start; }
 .discover-card { padding: 18px; }

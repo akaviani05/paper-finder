@@ -1,0 +1,32 @@
+# PaperFinder
+
+PaperFinder is a self-hosted research library. Find papers across fields, organize a reading queue, keep notes and tags, and cache public PDFs. The web app and CLI share a local SQLite database.
+
+## Setup
+
+Requires Python 3.11+ with SQLite FTS5. Install curl if you want to download the optional DBLP snapshot. Python and the browser handle the rest.
+
+~~~sh
+./install.sh
+python -m paperfinder serve
+~~~
+
+Open http://127.0.0.1:8765. Setup asks whether to add example computer science sources and download the DBLP snapshot. For a fresh library in another field, skip both and add your own sources in the app. You can also run the installer as `python -m paperfinder setup`.
+
+## Usage
+
+- **Discover** searches DBLP for computer science and Crossref across fields. Save matching papers, or add a paper by DOI or manually.
+- **Sources** keeps your conference and journal searches. Use a DBLP stream such as `conf/stoc` or a Crossref venue name.
+- **All papers** holds reading status, notes, tags, likes, and cached PDFs. Run `python -m paperfinder --offline serve` to use the local library and downloaded snapshot.
+- **Citations** in Discover enriches records from Semantic Scholar and Crossref. If you have a Semantic Scholar key, set `SEMANTIC_SCHOLAR_API_KEY` in the server environment.
+
+~~~sh
+python -m paperfinder --offline search "graph matching"
+python -m paperfinder --offline discover conf/stoc --from 2021 --to 2021 --save
+python -m paperfinder discover "river biodiversity" --provider crossref --limit 50 --save
+python -m paperfinder serve --proxy http://proxy.example.net:3128
+~~~
+
+Use your own proxy URL when needed. The STOC example uses the local DBLP snapshot.
+
+See the [technical and hosting guide](docs/technical.md) for deployment, configuration, downloads, citation pacing, and migration.

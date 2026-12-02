@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f8f9f5">
+  <meta name="description" content="Search, collect, and read research papers.">
+  <title>PaperFinder</title>
+  <link rel="icon" href="./favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="./styles.css">
+  <script type="module" src="./app.js"></script>
+</head>
+<body>
+  <a class="skip" href="#workspace">Skip to workspace</a>
+  <div class="shell">
+    <aside class="sidebar" id="sidebar">
+      <button id="wordmark" class="wordmark" type="button" aria-label="PaperFinder home">
+        <img src="./favicon.svg" alt="" width="34" height="34">
+        <span>PaperFinder<small>Research workspace</small></span>
+      </button>
+      <nav id="navigation" aria-label="Workspace"></nav>
+      <div class="sidebar-footer" id="mode"></div>
+    </aside>
+    <div class="base">
+      <header class="topbar">
+        <div class="crumbs">
+          <button type="button" id="menu-button" class="icon-button mobile-menu" aria-label="Toggle navigation" aria-expanded="false"></button>
+          <span class="crumb-parent">Workspace</span><span class="crumb-divider" aria-hidden="true">/</span>
+          <strong id="crumb">Library</strong>
+        </div>
+        <div class="header-actions">
+          <button type="button" id="hotkey" class="keys" aria-label="Focus search"><kbd>/</kbd></button>
+          <button type="button" id="add-paper" class="button primary"></button>
+        </div>
+      </header>
+      <main class="workspace" id="workspace">
+        <div id="view-intro"></div>
+        <div id="view-body"></div>
+        <noscript>Enable JavaScript to use PaperFinder.</noscript>
+      </main>
+    </div>
+  </div>
+  <dialog id="dialog"></dialog>
+  <div id="toast" class="toast" role="status" hidden></div>
+</body>
+</html>

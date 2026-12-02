@@ -13,6 +13,15 @@ python -m paperfinder serve
 
 Open http://127.0.0.1:8765 on the server, or use its network address from another device. Setup asks whether to add example computer science sources and download the DBLP snapshot. For a fresh library in another field, skip both and add your own sources in the app. You can also run the installer as `python -m paperfinder setup`.
 
+To host on a public IP address, bind to all interfaces and set the public origin to the address and port people will open:
+
+~~~sh
+python -m paperfinder serve --host 0.0.0.0 --port 8765 \
+  --public-origin http://papers.example.org:8765
+~~~
+
+Replace the example URL with the public URL people will open, and allow port 8765 through the server firewall. If you use a domain or reverse proxy, set `--public-origin` to that exact URL.
+
 ## Usage
 
 - **Discover** searches DBLP for computer science and Crossref across fields. Save matching papers, or add a paper by DOI or manually.

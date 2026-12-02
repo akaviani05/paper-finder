@@ -377,6 +377,56 @@ function changeView(view, id, preset = {}) {
   window.scrollTo({top: 0, behavior: 'instant'});
 }
 
+function queryGuide(id) {
+  return `<div class="query-guide">
+    <button class="query-guide-button" type="button" aria-label="Search query guide"
+      aria-controls="${id}-guide" aria-expanded="false"><span aria-hidden="true">?</span></button>
+    <div class="query-guide-panel" id="${id}-guide" hidden>
+      <strong>Find a venue with DBLP</strong>
+      <p>Enter the venue’s stream key in the query field.</p>
+      <dl>
+        <div><dt>STOC</dt><dd><code>conf/stoc</code></dd></div>
+        <div><dt>FOCS</dt><dd><code>conf/focs</code></dd></div>
+        <div><dt>SODA</dt><dd><code>conf/soda</code></dd></div>
+        <div><dt>JACM</dt><dd><code>journals/jacm</code></dd></div>
+        <div><dt>SICOMP</dt><dd><code>journals/siamcomp</code></dd></div>
+      </dl>
+      <p>For another venue, open its DBLP page and copy the path between <code>/db/</code> and <code>/index.html</code>.</p>
+    </div>
+  </div>`;
+}
+
+function setQueryGuide(button, open) {
+  button.setAttribute('aria-expanded', String(open));
+  $(button.getAttribute('aria-controls')).hidden = !open;
+}
+
+function bindQueryGuide(form) {
+  const guide = form.querySelector('.query-guide');
+  const button = guide.querySelector('button');
+  const provider = form.elements.provider;
+  const updateProvider = () => {
+    guide.hidden = provider.value !== 'dblp';
+    setQueryGuide(button, false);
+  };
+  provider.addEventListener('change', updateProvider);
+  updateProvider();
+
+  guide.addEventListener('pointerenter', event => {
+    if (event.pointerType === 'mouse') setQueryGuide(button, true);
+  });
+  guide.addEventListener('pointerleave', event => {
+    if (event.pointerType === 'mouse' && !button.matches(':focus-visible')) setQueryGuide(button, false);
+  });
+  button.addEventListener('focus', () => {
+    if (button.matches(':focus-visible')) setQueryGuide(button, true);
+  });
+  button.addEventListener('blur', () => setQueryGuide(button, false));
+  button.addEventListener('click', event => {
+    setQueryGuide(button, event.pointerType === 'mouse' || button.getAttribute('aria-expanded') === 'false');
+  });
+}
+
 function renderDiscover() {
   $('view-body').innerHTML = `<div class="discover-layout">
     <section class="detail-card discover-card">
@@ -388,7 +438,10 @@ function renderDiscover() {
       `<form id="discover-form" class="stack">
         <label>Provider<select name="provider" id="discovery-provider"><option value="dblp">DBLP · ${adapter.local_dblp ? 'local snapshot' : 'computer science'}</option>
           ${adapter.offline ? '' : '<option value="crossref">Crossref · all fields</option>'}</select></label>
-        <label>Search query<input name="query" id="discovery-query" required maxlength="350" placeholder="e.g. conf/stoc or graph matching"></label>
+        <div class="query-field">
+          <label>Search query<input name="query" id="discovery-query" required maxlength="350" placeholder="e.g. conf/stoc or graph matching"></label>
+          ${queryGuide('discovery-query')}
+        </div>
         <p class="hint" id="query-hint">${dblpHint()}</p>
         <div class="form-grid"><label>From year<input name="year_from" type="number" min="1" max="3000" placeholder="Any"></label>
           <label>To year<input name="year_to" type="number" min="1" max="3000" placeholder="Any"></label></div>
@@ -404,6 +457,8 @@ function renderDiscover() {
     ${adapter.offline ? '' : action('Citations', 'refresh-cw', 'citations', 'text-button')}</div>
     <div id="jobs-list"></div></section>
   </div>`;
+  const form = $('discover-form');
+  if (form) bindQueryGuide(form);
   renderJobs();
 }
 
@@ -519,8 +574,11 @@ function sourceDialog(source) {
     value="${esc(source?.label)}" placeholder="e.g. SODA"></label>
     <label>Provider<select name="provider"><option value="dblp">DBLP · computer science</option>
       <option value="crossref" ${source?.provider === 'crossref' ? 'selected' : ''}>Crossref · all fields</option></select></label>
-    <label>Conference, journal, or query<input name="query" required maxlength="350" value="${esc(source?.query)}"
-      placeholder="e.g. conf/soda"></label>
+    <div class="query-field">
+      <label>Conference, journal, or query<input name="query" required maxlength="350" value="${esc(source?.query)}"
+        placeholder="e.g. conf/soda"></label>
+      ${queryGuide('source-query')}
+    </div>
     <p class="hint">Use a DBLP stream key for proceedings or a venue name for Crossref.</p>
     <div class="form-grid"><label>From year<input type="number" name="year_from" min="1" max="3000"
       value="${esc(source?.year_from)}"></label><label>To year<input type="number" name="year_to" min="1" max="3000"
@@ -530,6 +588,7 @@ function sourceDialog(source) {
     changeView('source', saved.id);
     toast('Source saved.');
   });
+  bindQueryGuide($('dialog-form'));
 }
 
 async function changePaper(paper, patch, message) {
@@ -671,6 +730,14 @@ function focusSearch() {
 }
 
 document.addEventListener('keydown', event => {
+  if (event.key === 'Escape') {
+    const guide = ($('dialog').open ? $('dialog') : document).querySelector('.query-guide-button[aria-expanded="true"]');
+    if (guide) {
+      event.preventDefault();
+      setQueryGuide(guide, false);
+      return;
+    }
+  }
   if (event.key === '/' && !$('dialog').open && !event.target.matches('input, textarea, select, [contenteditable]') && app.initialized) {
     event.preventDefault();
     focusSearch();

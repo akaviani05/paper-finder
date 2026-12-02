@@ -334,6 +334,44 @@ label.checkbox { display: flex; gap: 6px; align-items: center; font-size: 12px; 
 input[type=checkbox] { margin: 0; accent-color: var(--accent); }
 .stack { display: grid; gap: 12px; }
 .hint { color: var(--muted); font-size: 11px; margin-top: -6px; }
+.query-field { position: relative; min-width: 0; }
+.query-field:has(.query-guide:not([hidden])) input { padding-right: 40px; }
+.query-guide {
+  position: absolute; z-index: 2; inset: auto 3px 2px; display: flex;
+  justify-content: flex-end; pointer-events: none;
+}
+.query-guide-button {
+  display: grid; place-items: center; width: 31px; height: 31px;
+  border: 0; border-radius: 6px; background: transparent; color: var(--accent);
+  font: 650 14px/1 var(--display); pointer-events: auto;
+}
+.query-guide-button::before {
+  content: ""; grid-area: 1 / 1; width: 20px; height: 20px;
+  border: 1px solid #c9dbc6; border-radius: 50%; background: var(--mild);
+}
+.query-guide-button span { grid-area: 1 / 1; z-index: 1; }
+.query-guide-button:hover::before, .query-guide-button[aria-expanded=true]::before { background: var(--wash); }
+.query-guide-panel {
+  position: absolute; top: 100%; right: 0; width: min(100%, 320px);
+  padding: 13px 15px; border: 1px solid #dfe6dc; border-radius: 10px;
+  background: var(--surface); box-shadow: 0 8px 26px #223a2424;
+  color: var(--subtle); font-size: 12px; pointer-events: auto;
+}
+@media (min-height: 620px) {
+  dialog:has(.query-guide-button[aria-expanded=true]) { overflow: visible; }
+}
+@media (max-height: 619px) {
+  .query-guide-panel { max-height: 40dvh; overflow-y: auto; }
+}
+.query-guide-panel strong { display: block; margin-bottom: 4px; color: var(--accent); font-size: 14px; }
+.query-guide-panel dl { margin: 9px 0; padding: 3px 9px; border-radius: 7px; background: var(--mild); }
+.query-guide-panel dl > div {
+  display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 8px; padding: 4px 0;
+}
+.query-guide-panel dl > div + div { border-top: 1px solid var(--line); }
+.query-guide-panel dt { font-weight: 650; }
+.query-guide-panel dd { margin: 0; }
+.query-guide-panel code { color: var(--accent); font-size: 11px; }
 .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .more-fields summary { cursor: pointer; color: var(--accent); font-size: 12px; }
 .more-fields label { margin-top: 9px; }

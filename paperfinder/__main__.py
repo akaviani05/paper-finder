@@ -42,7 +42,7 @@ def parser():
     web = command("serve", "Start the web workspace.")
     web.add_argument("--proxy", default=argparse.SUPPRESS, help=proxy_help)
     web.add_argument("--s2-delay", type=float, default=argparse.SUPPRESS, help=delay_help)
-    web.add_argument("--host", default="0.0.0.0", choices=("127.0.0.1", "0.0.0.0"))
+    web.add_argument("--host", default="127.0.0.1", choices=("127.0.0.1", "0.0.0.0"))
     web.add_argument("--port", type=int, default=8765)
     web.add_argument("--public-origin", help="Full origin of a reverse proxy, e.g. https://papers.example.org.")
     installer = command("setup", "Initialize a workspace and optionally download the offline DBLP data.")

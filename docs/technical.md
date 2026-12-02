@@ -50,7 +50,7 @@ Crossref can supply counts for matching DOIs when Semantic Scholar has no count.
 
 ### Shared server
 
-Serve one process per SQLite workspace. The default bind address is `0.0.0.0`. For a hosted instance, use an HTTPS reverse proxy that preserves the public Host header and point it at the PaperFinder port.
+Serve one process per SQLite workspace. The default bind address is `127.0.0.1`, which only accepts connections from the same machine. For a hosted instance, bind to `0.0.0.0`, use an HTTPS reverse proxy that preserves the public Host header, and point it at the PaperFinder port.
 
 ~~~sh
 python -m paperfinder --db /var/lib/paperfinder/library.sqlite3 serve \

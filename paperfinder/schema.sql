@@ -24,6 +24,24 @@ CREATE TABLE IF NOT EXISTS paper_tags (
     tag TEXT COLLATE NOCASE REFERENCES tags(name), PRIMARY KEY(paper_id, tag)
 );
 CREATE INDEX IF NOT EXISTS paper_tags_name ON paper_tags(tag, paper_id);
+CREATE TABLE IF NOT EXISTS sync_workspaces (
+    id INTEGER PRIMARY KEY, token_hash TEXT NOT NULL UNIQUE
+);
+CREATE TABLE IF NOT EXISTS sync_papers (
+    workspace INTEGER NOT NULL REFERENCES sync_workspaces ON DELETE CASCADE,
+    paper_id INTEGER NOT NULL REFERENCES papers ON DELETE CASCADE,
+    saved INTEGER NOT NULL DEFAULT 0, liked INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'unread' CHECK (status IN ('unread', 'reading', 'finished')),
+    notes TEXT NOT NULL DEFAULT '', added TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY(workspace, paper_id)
+);
+CREATE INDEX IF NOT EXISTS sync_papers_library ON sync_papers(workspace, saved, paper_id);
+CREATE TABLE IF NOT EXISTS sync_tags (
+    workspace INTEGER NOT NULL, paper_id INTEGER NOT NULL, name TEXT NOT NULL COLLATE NOCASE,
+    color TEXT, PRIMARY KEY(workspace, paper_id, name),
+    FOREIGN KEY(workspace, paper_id) REFERENCES sync_papers ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS sync_tags_name ON sync_tags(workspace, name, paper_id);
 CREATE TABLE IF NOT EXISTS relations (
     prior INTEGER REFERENCES papers ON DELETE CASCADE,
     future INTEGER REFERENCES papers ON DELETE CASCADE,
@@ -47,7 +65,8 @@ CREATE TABLE IF NOT EXISTS provider_throttle (
 CREATE TABLE IF NOT EXISTS jobs (
     id INTEGER PRIMARY KEY, kind TEXT NOT NULL, params TEXT NOT NULL,
     state TEXT NOT NULL DEFAULT "queued", message TEXT NOT NULL DEFAULT "",
-    created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    workspace INTEGER REFERENCES sync_workspaces
 );
 CREATE TABLE IF NOT EXISTS job_papers (
     job_id INTEGER REFERENCES jobs ON DELETE CASCADE,

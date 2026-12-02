@@ -1,8 +1,12 @@
 """SQLite catalog, library, request cache, and durable job queue."""
 import json
+import re
+import secrets
 import sqlite3
 import time
 from contextlib import contextmanager
+from copy import copy
+from hashlib import sha256
 from pathlib import Path
 
 from .model import http_url, integer, normalize_dblp_query, search_terms
@@ -26,6 +30,7 @@ ORDER = {
 }
 LOCAL_DBLP_JOB = "kind='discover' AND json_extract(params,'$.provider')='dblp'"
 MATERIALIZED = "MATERIALIZED" if sqlite3.sqlite_version_info >= (3, 35) else ""
+SYNC_TOKEN = re.compile(r"pf_[A-Za-z0-9_-]{43}")
 
 
 def writable_path(path):
@@ -89,11 +94,53 @@ def upsert(conn, paper, *, saved=False, overwrite=True):
 
 class Store:
     def __init__(self, path):
+        self.workspace = None
         self.path = writable_path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.pdf_dir = self.path.with_suffix(".pdfs")
         with self.connection() as conn:
             conn.executescript((PACKAGE / "schema.sql").read_text())
+        with self.connection(write=True) as conn:
+            if "workspace" not in {row["name"] for row in conn.execute("PRAGMA table_info(jobs)")}:
+                conn.execute("ALTER TABLE jobs ADD COLUMN workspace INTEGER REFERENCES sync_workspaces")
+            conn.execute("CREATE INDEX IF NOT EXISTS jobs_workspace ON jobs(workspace, id)")
+
+    def create_sync(self, *, copy_library=False):
+        token = "pf_" + secrets.token_urlsafe(32)
+        with self.connection(write=True) as conn:
+            workspace = conn.execute("INSERT INTO sync_workspaces(token_hash) VALUES (?)",
+                                     (sha256(token.encode()).hexdigest(),)).lastrowid
+            if copy_library:
+                conn.execute("""
+                    INSERT INTO sync_papers(workspace,paper_id,saved,liked,status,notes,added)
+                    SELECT ?,id,saved,liked,status,notes,added FROM papers
+                    WHERE saved=1 OR liked=1 OR status<>'unread' OR notes<>'' OR
+                        id IN (SELECT paper_id FROM paper_tags)
+                """, (workspace,))
+                conn.execute("""
+                    INSERT INTO sync_tags(workspace,paper_id,name,color)
+                    SELECT ?,pt.paper_id,t.name,t.color FROM paper_tags pt JOIN tags t ON t.name=pt.tag
+                """, (workspace,))
+        return token
+
+    def workspace_for_token(self, token):
+        if not SYNC_TOKEN.fullmatch(token):
+            return None
+        with self.connection() as conn:
+            row = conn.execute("SELECT id FROM sync_workspaces WHERE token_hash=?",
+                               (sha256(token.encode()).hexdigest(),)).fetchone()
+            return row["id"] if row else None
+
+    def for_workspace(self, workspace):
+        store = copy(self)
+        store.workspace = workspace
+        return store
+
+    def save_synced(self, conn, ids):
+        conn.executemany("""
+            INSERT INTO sync_papers(workspace,paper_id,saved) VALUES (?,?,1)
+            ON CONFLICT(workspace,paper_id) DO UPDATE SET saved=1,added=CURRENT_TIMESTAMP WHERE saved=0
+        """, ((self.workspace, paper_id) for paper_id in ids))
 
     @contextmanager
     def connection(self, write=False):
@@ -117,10 +164,12 @@ class Store:
                 if current is None or tuple(current) != source_definition:
                     source = None
             for paper in records:
-                paper_id = upsert(conn, paper, saved=saved, overwrite=overwrite)
+                paper_id = upsert(conn, paper, saved=saved and self.workspace is None, overwrite=overwrite)
                 ids.append(paper_id)
                 if paper_id is None:
                     continue
+                if saved and self.workspace is not None:
+                    self.save_synced(conn, (paper_id,))
                 if source is not None:
                     conn.execute("INSERT OR IGNORE INTO source_papers VALUES (?,?)", (source, paper_id))
         return list(dict.fromkeys(paper_id for paper_id in ids if paper_id is not None)) if unique else ids
@@ -135,17 +184,25 @@ class Store:
         words = search_terms(bounded_text(options.get("q", ""), 400, "Search"))[:25]
         conditions, params = [], []
         table = "papers AS p"
+        state_join = ""
+        state_params = ()
+        saved, liked, status_field, added = "p.saved", "p.liked", "p.status", "p.added"
+        if self.workspace is not None:
+            state_join = " LEFT JOIN sync_papers s ON s.paper_id=p.id AND s.workspace=?"
+            state_params = (self.workspace,)
+            saved, liked = "coalesce(s.saved,0)", "coalesce(s.liked,0)"
+            status_field, added = "coalesce(s.status,'unread')", "s.added"
         if words:
             table = "paper_search JOIN papers AS p ON p.id=paper_search.rowid"
             conditions.append("paper_search MATCH ?")
             params.append(" AND ".join(f'"{word}"*' for word in words))
         if scope not in ("catalog", "source", "job"):
-            conditions.append("p.saved=1")
+            conditions.append("s.saved=1" if state_join else "p.saved=1")
         if scope in STATUSES:
-            conditions.append("p.status=?")
+            conditions.append(f"{status_field}=?")
             params.append(scope)
         if scope == "liked":
-            conditions.append("p.liked=1")
+            conditions.append(f"{liked}=1")
         if scope == "source":
             source = integer(options.get("source"), minimum=1)
             conditions.append("(p.venue_key=(SELECT substr(query,10,length(query)-10) FROM sources "
@@ -154,13 +211,14 @@ class Store:
                               "OR p.id IN (SELECT paper_id FROM source_papers WHERE source_id=?))")
             params.extend((source, source))
         if scope == "job":
-            conditions.append("p.id IN (SELECT paper_id FROM job_papers WHERE job_id=?)")
-            params.append(integer(options.get("job"), minimum=1))
+            conditions.append("p.id IN (SELECT paper_id FROM job_papers JOIN jobs ON jobs.id=job_id "
+                              "WHERE job_id=? AND workspace IS ?)")
+            params.extend((integer(options.get("job"), minimum=1), self.workspace))
         status = options.get("status")
         if status:
             if status not in STATUSES:
                 raise ValueError("Unknown reading status.")
-            conditions.append("p.status=?")
+            conditions.append(f"{status_field}=?")
             params.append(status)
         for option, clause in (
             ("from", "p.year>=?"), ("to", "p.year<=?"), ("cited", "p.citations>=?"),
@@ -176,23 +234,29 @@ class Store:
             conditions.append("p.venue=? COLLATE NOCASE")
             params.append(options["venue"])
         if options.get("tag"):
-            conditions.append("p.id IN (SELECT paper_id FROM paper_tags WHERE tag=?)")
+            if state_join:
+                conditions.append("p.id IN (SELECT paper_id FROM sync_tags WHERE workspace=? AND name=?)")
+                params.append(self.workspace)
+            else:
+                conditions.append("p.id IN (SELECT paper_id FROM paper_tags WHERE tag=?)")
             params.append(options["tag"])
         if options.get("pdf") == "1":
             conditions.append("(p.legacy_pdf IS NOT NULL OR p.pdf_url IS NOT NULL "
                               "OR p.pdf_cached IS NOT NULL)")
         where = " WHERE " + " AND ".join(conditions) if conditions else ""
-        fields = """p.id,p.title,p.authors,p.year,p.venue,p.citations,p.status,p.liked,p.saved,
+        fields = f"""p.id,p.title,p.authors,p.year,p.venue,p.citations,
+                    {status_field} AS status,{liked} AS liked,{saved} AS saved,
                     (p.legacy_pdf IS NOT NULL OR p.pdf_cached IS NOT NULL) AS cached_pdf,
                     (p.pdf_url IS NOT NULL) AS has_pdf"""
         order = f"{ORDER[sort]}, p.id"
+        display_order = order.replace("p.added", added)
         with self.connection() as conn:
             if words:
                 # Count and sort the same FTS matches, then read the display fields only for the page.
-                extra = {"title": ",p.title", "added": ",p.added"}.get(sort, "")
+                extra = {"title": ",p.title", "added": f",{added} AS added"}.get(sort, "")
                 rows = conn.execute(f"""
                     WITH matches AS {MATERIALIZED} (
-                        SELECT p.id,p.citations,p.year{extra} FROM {table}{where}
+                        SELECT p.id,p.citations,p.year{extra} FROM {table}{state_join}{where}
                     ), total AS (
                         SELECT count(*) AS n FROM matches
                     ), results AS (
@@ -200,23 +264,26 @@ class Store:
                         OFFSET (SELECT min(?, max(0, (n-1)/?))*? FROM total)
                     )
                     SELECT {fields},total.n FROM total LEFT JOIN results ON TRUE
-                    LEFT JOIN papers AS p ON p.id=results.id ORDER BY {order}
-                """, (*params, size, page - 1, size, size)).fetchall()
+                    LEFT JOIN papers AS p ON p.id=results.id{state_join} ORDER BY {display_order}
+                """, (*state_params, *params, size, page - 1, size, size, *state_params)).fetchall()
                 count = rows[0]["n"]
                 rows = [{key: row[key] for key in row.keys() if key != "n"}
                         for row in rows if row["id"] is not None]
             else:
                 conn.execute("BEGIN")
-                count = conn.execute(f"SELECT count(*) FROM {table}{where}", params).fetchone()[0]
+                count = conn.execute(f"SELECT count(*) FROM {table}{state_join}{where}",
+                                     (*state_params, *params)).fetchone()[0]
                 offset = min(page - 1, max(0, (count - 1) // size)) * size
                 rows = [dict(row) for row in conn.execute(f"""
-                    SELECT {fields} FROM {table}{where} ORDER BY {order} LIMIT ? OFFSET ?
-                """, (*params, size, offset))]
+                    SELECT {fields} FROM {table}{state_join}{where} ORDER BY {display_order} LIMIT ? OFFSET ?
+                """, (*state_params, *params, size, offset))]
             page = min(page, max(1, (count + size - 1) // size))
             return {"items": rows, "count": count, "size": size, "page": page}
 
     def paper(self, paper_id):
         with self.connection() as conn:
+            if self.workspace is not None:
+                conn.execute("BEGIN")
             row = conn.execute("""
                 SELECT *, CASE WHEN s2 IS NOT NULL THEN 'Semantic Scholar'
                     WHEN legacy_citations IS NOT NULL THEN 'Legacy snapshot'
@@ -229,10 +296,19 @@ class Store:
             paper["cached_pdf"] = bool(paper.pop("legacy_pdf") or paper["pdf_cached"])
             paper.pop("pdf_cached")
             paper.pop("local_key")
-            paper["tags"] = [dict(tag) for tag in conn.execute(
-                "SELECT t.name,t.color FROM paper_tags pt JOIN tags t ON t.name=pt.tag "
-                "WHERE pt.paper_id=? ORDER BY t.name", (paper_id,)
-            )]
+            if self.workspace is None:
+                tags = conn.execute(
+                    "SELECT t.name,t.color FROM paper_tags pt JOIN tags t ON t.name=pt.tag "
+                    "WHERE pt.paper_id=? ORDER BY t.name", (paper_id,)
+                )
+            else:
+                keys = (self.workspace, paper_id)
+                state = conn.execute("SELECT saved,liked,status,notes,added FROM sync_papers "
+                                     "WHERE workspace=? AND paper_id=?", keys).fetchone()
+                paper.update(dict(state) if state else dict(saved=0, liked=0, status="unread", notes="", added=None))
+                tags = conn.execute("SELECT name,color FROM sync_tags WHERE workspace=? AND paper_id=? "
+                                    "ORDER BY name", keys)
+            paper["tags"] = [dict(tag) for tag in tags]
             paper["related"] = [dict(related) for related in conn.execute("""
                 SELECT id,title,year,'Earlier work' AS relation FROM papers
                     WHERE id IN (SELECT prior FROM relations WHERE future=?)
@@ -269,30 +345,63 @@ class Store:
             row = conn.execute("SELECT saved FROM papers WHERE id=?", (paper_id,)).fetchone()
             if row is None:
                 raise LookupError("Paper not found.")
-            if updates.get("saved") == 1 and not row["saved"]:
-                updates["added"] = conn.execute("SELECT CURRENT_TIMESTAMP").fetchone()[0]
-            if updates:
-                assignments = ",".join(f"{key}=?" for key in updates)
-                conn.execute(f"UPDATE papers SET {assignments} WHERE id=?", (*updates.values(), paper_id))
-            if tags is not None:
-                conn.execute("DELETE FROM paper_tags WHERE paper_id=?", (paper_id,))
-                for name in filter(None, tags):
-                    conn.execute("INSERT OR IGNORE INTO tags(name) VALUES (?)", (name,))
-                    conn.execute("INSERT OR IGNORE INTO paper_tags VALUES (?,?)", (paper_id, name))
+            if self.workspace is not None:
+                if "pdf_url" in updates:
+                    conn.execute("UPDATE papers SET pdf_url=? WHERE id=?", (updates.pop("pdf_url"), paper_id))
+                self.change_synced(conn, paper_id, updates, tags)
+            else:
+                self.change_library(conn, paper_id, row["saved"], updates, tags)
         return self.paper(paper_id)
+
+    def change_library(self, conn, paper_id, saved, updates, tags):
+        if updates.get("saved") == 1 and not saved:
+            updates["added"] = conn.execute("SELECT CURRENT_TIMESTAMP").fetchone()[0]
+        if updates:
+            assignments = ",".join(f"{key}=?" for key in updates)
+            conn.execute(f"UPDATE papers SET {assignments} WHERE id=?", (*updates.values(), paper_id))
+        if tags is not None:
+            conn.execute("DELETE FROM paper_tags WHERE paper_id=?", (paper_id,))
+            for name in filter(None, tags):
+                conn.execute("INSERT OR IGNORE INTO tags(name) VALUES (?)", (name,))
+                conn.execute("INSERT OR IGNORE INTO paper_tags VALUES (?,?)", (paper_id, name))
+
+    def change_synced(self, conn, paper_id, updates, tags):
+        if not updates and tags is None:
+            return
+        keys = (self.workspace, paper_id)
+        conn.execute("INSERT OR IGNORE INTO sync_papers(workspace,paper_id) VALUES (?,?)", keys)
+        if updates.get("saved") == 1:
+            self.save_synced(conn, (paper_id,))
+        if updates:
+            assignments = ",".join(f"{key}=?" for key in updates)
+            conn.execute(f"UPDATE sync_papers SET {assignments} WHERE workspace=? AND paper_id=?",
+                         (*updates.values(), *keys))
+        if tags is not None:
+            previous = {row["name"].lower(): row["color"] for row in conn.execute(
+                "SELECT name,color FROM sync_tags WHERE workspace=? AND paper_id=?", keys)}
+            conn.execute("DELETE FROM sync_tags WHERE workspace=? AND paper_id=?", keys)
+            conn.executemany("INSERT OR IGNORE INTO sync_tags VALUES (?,?,?,?)",
+                             ((*keys, name, previous.get(name.lower())) for name in filter(None, tags)))
 
     def overview(self):
         with self.connection() as conn:
-            counts = dict(conn.execute("""
-                SELECT count(*) AS library, count(*) FILTER(WHERE status='reading') AS reading,
-                count(*) FILTER(WHERE status='finished') AS finished,
-                count(*) FILTER(WHERE liked=1) AS liked,
+            table, params = "papers WHERE saved=1", ()
+            tags_query = "SELECT name FROM tags ORDER BY name"
+            if self.workspace is not None:
+                table = "sync_papers JOIN papers ON papers.id=paper_id WHERE workspace=? AND sync_papers.saved=1"
+                params = (self.workspace,)
+                tags_query = "SELECT DISTINCT name FROM sync_tags WHERE workspace=? ORDER BY name"
+            state = "papers" if self.workspace is None else "sync_papers"
+            counts = dict(conn.execute(f"""
+                SELECT count(*) AS library, count(*) FILTER(WHERE {state}.status='reading') AS reading,
+                count(*) FILTER(WHERE {state}.status='finished') AS finished,
+                count(*) FILTER(WHERE {state}.liked=1) AS liked,
                 count(*) FILTER(WHERE pdf_cached IS NOT NULL OR legacy_pdf IS NOT NULL) AS pdfs
-                FROM papers WHERE saved=1
-            """).fetchone())
+                FROM {table}
+            """, params).fetchone())
             counts["catalog"] = conn.execute("SELECT count(*) FROM papers").fetchone()[0]
             sources = [dict(row) for row in conn.execute("SELECT * FROM sources ORDER BY id")]
-            tags = [row["name"] for row in conn.execute("SELECT name FROM tags ORDER BY name")]
+            tags = [row["name"] for row in conn.execute(tags_query, params)]
             return {"counts": counts, "sources": sources, "tags": tags}
 
     def source(self, data, source_id=None):
@@ -416,17 +525,20 @@ class Store:
                     conn.executemany("INSERT INTO job_papers VALUES (?,?)",
                                      [(job_id, row["id"]) for row in matched])
                 if save:
-                    conn.executemany("UPDATE papers SET saved=1,added=CURRENT_TIMESTAMP WHERE id=? AND saved=0",
-                                     [(row["id"],) for row in matched])
+                    if self.workspace is None:
+                        conn.executemany("UPDATE papers SET saved=1,added=CURRENT_TIMESTAMP WHERE id=? AND saved=0",
+                                         [(row["id"],) for row in matched])
+                    else:
+                        self.save_synced(conn, (row["id"] for row in matched))
             return count
 
     def queue(self, kind, params):
         encoded = json_text(params)
         with self.connection(write=True) as conn:
-            job = conn.execute("SELECT id FROM jobs WHERE kind=? AND params=? AND state IN ('queued','running')",
-                               (kind, encoded)).fetchone()
+            job = conn.execute("SELECT id FROM jobs WHERE kind=? AND params=? AND workspace IS ? "
+                               "AND state IN ('queued','running')", (kind, encoded, self.workspace)).fetchone()
             return job["id"] if job else conn.execute(
-                "INSERT INTO jobs(kind,params) VALUES (?,?)", (kind, encoded)
+                "INSERT INTO jobs(kind,params,workspace) VALUES (?,?,?)", (kind, encoded, self.workspace)
             ).lastrowid
 
     def jobs(self):
@@ -438,16 +550,18 @@ class Store:
                        c.semantic_scholar AS citation_semantic_scholar, c.crossref AS citation_crossref,
                        c.failed AS citation_failed,
                        (SELECT count(*) FROM job_papers WHERE job_id=j.id) AS results
-                FROM jobs j LEFT JOIN job_citation_counts c ON c.job_id=j.id ORDER BY j.id DESC LIMIT 20
-            """)]
+                FROM jobs j LEFT JOIN job_citation_counts c ON c.job_id=j.id
+                WHERE j.workspace IS ? ORDER BY j.id DESC LIMIT 20
+            """, (self.workspace,))]
 
-    def claim(self, *, local_dblp_only=False):
+    def claim(self, *, local_dblp_only=False, include_workspace=False):
         condition = f" AND {LOCAL_DBLP_JOB}" if local_dblp_only else ""
         with self.connection(write=True) as conn:
             row = conn.execute(f"SELECT * FROM jobs WHERE state='queued'{condition} ORDER BY id LIMIT 1").fetchone()
             if row:
                 conn.execute("UPDATE jobs SET state='running', message='' WHERE id=?", (row["id"],))
-                return row["id"], row["kind"], json.loads(row["params"])
+                job = (row["id"], row["kind"], json.loads(row["params"]))
+                return (*job, row["workspace"]) if include_workspace else job
         return None
 
     def job_state(self, job_id, state, message):

@@ -32,28 +32,28 @@ class Worker:
             self.thread = threading.Thread(target=self.run, name="provider-worker", daemon=True)
             self.thread.start()
 
-    def queue(self, kind, params):
+    def queue(self, kind, params, store=None):
         local = self.client.local_dblp and kind == "discover" and params.get("provider") == "dblp"
         if self.client.offline and not local:
             raise ProviderError("Offline mode is enabled. Restart without --offline to use online jobs.")
-        job_id = self.store.queue(kind, params)
+        job_id = (store or self.store).queue(kind, params)
         self.signal.set()
         return job_id
 
     def run(self):
         while not self.stop.is_set():
-            job = self.store.claim(local_dblp_only=self.client.offline)
+            job = self.store.claim(local_dblp_only=self.client.offline, include_workspace=True)
             if not job:
                 self.signal.wait(1.0)
                 self.signal.clear()
                 continue
-            job_id, kind, data = job
+            job_id, kind, data, workspace = job
 
             def progress(message):
                 self.store.job_state(job_id, "running", message)
 
             try:
-                message = perform_job(self.store, self.client, job_id, kind, data, progress)
+                message = perform_job(self.store.for_workspace(workspace), self.client, job_id, kind, data, progress)
                 self.store.job_state(job_id, "complete", message)
             except (ProviderError, LookupError, ValueError) as error:
                 self.store.job_state(job_id, "failed", str(error))
@@ -198,7 +198,22 @@ class Handler(BaseHTTPRequestHandler):
         if reading and path in ASSETS:
             return self.file(ASSETS[path])
         if reading and path == "/runtime.json":
-            return self.json({"mode": "server", "offline": client.offline, "local_dblp": bool(client.local_dblp)})
+            return self.json({"mode": "server", "offline": client.offline, "local_dblp": bool(client.local_dblp),
+                              "token_sync": True})
+        if self.command == "POST" and path == "/api/sync":
+            copy_library = self.data().get("copy_library", False)
+            if type(copy_library) is not bool:
+                raise ValueError("copy_library must be true or false.")
+            return self.json({"token": store.create_sync(copy_library=copy_library)}, HTTPStatus.CREATED)
+        authorization = self.headers.get("Authorization")
+        if path.startswith("/api/") and (authorization is not None or (reading and path == "/api/sync")):
+            scheme, _, token = (authorization or "").partition(" ")
+            workspace = store.workspace_for_token(token) if scheme.lower() == "bearer" else None
+            if workspace is None:
+                return self.error(HTTPStatus.UNAUTHORIZED, "Enter a valid sync token for this server.")
+            store = store.for_workspace(workspace)
+        if reading and path == "/api/sync":
+            return self.json({"connected": True})
         if reading and path == "/api/overview":
             return self.json(store.overview())
         if reading and path == "/api/papers":
@@ -207,7 +222,7 @@ class Handler(BaseHTTPRequestHandler):
             data = self.data()
             paper = paper_input(data)
             if not paper["title"] and not client.offline:
-                return self.json({"job_id": worker.queue("doi", {"doi": paper["doi"]})}, HTTPStatus.ACCEPTED)
+                return self.json({"job_id": worker.queue("doi", {"doi": paper["doi"]}, store)}, HTTPStatus.ACCEPTED)
             return self.json(store.paper(add_paper(store, client, data)), HTTPStatus.CREATED)
         paper_route = re.fullmatch(r"/api/papers/(\d+)(/pdf)?", path)
         if paper_route:
@@ -221,7 +236,7 @@ class Handler(BaseHTTPRequestHandler):
                 if self.command == "POST":
                     if store.pdf_path(paper_id):
                         return self.json({"cached": True})
-                    return self.json({"job_id": worker.queue("pdf", {"paper_id": paper_id})}, HTTPStatus.ACCEPTED)
+                    return self.json({"job_id": worker.queue("pdf", {"paper_id": paper_id}, store)}, HTTPStatus.ACCEPTED)
             elif reading:
                 return self.json(store.paper(paper_id))
             elif self.command == "PATCH":
@@ -241,12 +256,12 @@ class Handler(BaseHTTPRequestHandler):
                         source[key] = extra[key]
                 discovery = discovery_options(source, local_dblp=bool(client.local_dblp))
                 discovery["source"] = source_id
-                return self.json({"job_id": worker.queue("discover", discovery)}, HTTPStatus.ACCEPTED)
+                return self.json({"job_id": worker.queue("discover", discovery, store)}, HTTPStatus.ACCEPTED)
         if reading and path == "/api/jobs":
             return self.json(store.jobs())
         if self.command == "POST" and path == "/api/discover":
             discovery = discovery_options(self.data(), local_dblp=bool(client.local_dblp))
-            return self.json({"job_id": worker.queue("discover", discovery)}, HTTPStatus.ACCEPTED)
+            return self.json({"job_id": worker.queue("discover", discovery, store)}, HTTPStatus.ACCEPTED)
         if self.command == "POST" and path == "/api/citations":
             patch = self.data()
             scope = patch.get("scope", "library")
@@ -254,15 +269,15 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("Unknown citation scope.")
             data = {"scope": scope, "limit": integer(patch.get("limit"), 500, 1, 25_000),
                     "force": patch.get("force") is True}
-            return self.json({"job_id": worker.queue("citations", data)}, HTTPStatus.ACCEPTED)
+            return self.json({"job_id": worker.queue("citations", data, store)}, HTTPStatus.ACCEPTED)
         retry = re.fullmatch(r"/api/jobs/(\d+)/retry", path)
         if self.command == "POST" and retry:
             with store.connection() as conn:
-                job = conn.execute("SELECT kind,params FROM jobs WHERE id=? AND state='failed'",
-                                   (int(retry[1]),)).fetchone()
+                job = conn.execute("SELECT kind,params FROM jobs WHERE id=? AND workspace IS ? AND state='failed'",
+                                   (int(retry[1]), store.workspace)).fetchone()
             if not job:
                 raise LookupError("Failed job not found.")
-            return self.json({"job_id": worker.queue(job["kind"], json.loads(job["params"]))}, HTTPStatus.ACCEPTED)
+            return self.json({"job_id": worker.queue(job["kind"], json.loads(job["params"]), store)}, HTTPStatus.ACCEPTED)
         self.error(HTTPStatus.NOT_FOUND, "Page not found.")
 
 

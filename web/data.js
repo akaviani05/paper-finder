@@ -1,20 +1,25 @@
 const prefix = new URL('.', location.href);
 const key = 'paperfinder:' + prefix.pathname + ':v1';
+const syncKey = key + ':sync';
 const indexedTerms = new Map();
 const normalize = value => String(value ?? '').normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase();
 const tokens = value => normalize(value).match(/[\p{L}\p{N}]+/gu) || [];
 
-async function fetchJSON(path, {method = 'GET', body, signal} = {}) {
-  const request = {method, signal};
+async function fetchJSON(path, {method = 'GET', body, signal, token} = {}) {
+  const headers = {};
+  const request = {method, signal, headers};
+  if (token) headers.Authorization = 'Bearer ' + token;
   if (body !== undefined) {
-    request.headers = {'Content-Type': 'application/json'};
+    headers['Content-Type'] = 'application/json';
     request.body = JSON.stringify(body);
   }
   const response = await fetch(new URL(path, prefix), request);
   if (!response.ok) {
     let details;
     try { details = await response.json(); } catch { details = {}; }
-    throw new Error(details.error || 'Request failed (' + response.status + ').');
+    const error = new Error(details.error || 'Request failed (' + response.status + ').');
+    error.status = response.status;
+    throw error;
   }
   return response.json();
 }
@@ -171,21 +176,47 @@ export async function connect() {
     const snapshot = await fetchJSON('library.json');
     return {...staticAdapter(snapshot), offline: true, static: true};
   }
-  const post = (url, body = {}) => fetchJSON(url, {method: 'POST', body});
-  const patch = (url, body) => fetchJSON(url, {method: 'PATCH', body});
+  let token;
+  if (runtime.token_sync) {
+    try { token = localStorage.getItem(syncKey); } catch { /* Storage is optional for the shared library. */ }
+    if (token) {
+      try { await fetchJSON('api/sync', {token}); }
+      catch (error) {
+        if (error.status !== 401) throw error;
+        localStorage.removeItem(syncKey);
+        token = null;
+      }
+    }
+  }
+  const request = (url, options) => fetchJSON(url, {...options, token});
+  const post = (url, body = {}) => request(url, {method: 'POST', body});
+  const patch = (url, body) => request(url, {method: 'PATCH', body});
+  function rememberToken(value) {
+    try {
+      if (value) localStorage.setItem(syncKey, value);
+      else localStorage.removeItem(syncKey);
+    } catch { throw new Error('Enable browser storage to use a sync token.'); }
+  }
   return {
     ...runtime, static: false,
-    overview: () => fetchJSON('api/overview'),
-    list: (config, signal) => fetchJSON('api/papers?' + new URLSearchParams(Object.entries(config)
+    token,
+    createToken: copyLibrary => post('api/sync', {copy_library: copyLibrary}),
+    signIn: async value => {
+      await fetchJSON('api/sync', {token: value});
+      rememberToken(value);
+    },
+    rememberToken,
+    overview: () => request('api/overview'),
+    list: (config, signal) => request('api/papers?' + new URLSearchParams(Object.entries(config)
       .filter(([, value]) => value !== '' && value !== null && value !== undefined && value !== false)), {signal}),
-    paper: id => fetchJSON('api/papers/' + id), change: (id, data) => patch('api/papers/' + id, data),
+    paper: id => request('api/papers/' + id), change: (id, data) => patch('api/papers/' + id, data),
     add: data => post('api/papers', data),
     source: (data, id) => id ? patch('api/sources/' + id, data) : post('api/sources', data),
     sync: id => post('api/sources/' + id + '/sync'),
     discover: data => post('api/discover', data),
     citations: data => post('api/citations', data),
     cache: id => post('api/papers/' + id + '/pdf'),
-    jobs: () => fetchJSON('api/jobs'),
+    jobs: () => request('api/jobs'),
     retry: id => post('api/jobs/' + id + '/retry'),
     pdf: id => new URL('api/papers/' + id + '/pdf', prefix).href,
   };

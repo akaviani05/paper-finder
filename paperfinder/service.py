@@ -122,13 +122,19 @@ def discover(store, client, options, *, source=None, progress=lambda message: No
 def refresh_citations(store, client, *, limit=500, scope="library", force=False, progress=None):
     if scope not in ("library", "catalog"):
         raise ValueError("Choose library or catalog for citation refresh.")
-    condition = "AND saved=1" if scope == "library" else ""
+    condition, params = "", ()
+    if scope == "library":
+        if store.workspace is None:
+            condition = "AND saved=1"
+        else:
+            condition = "AND id IN (SELECT paper_id FROM sync_papers WHERE workspace=? AND saved=1)"
+            params = (store.workspace,)
     if not force:
         condition += " AND s2 IS NULL"
     with store.connection() as conn:
         rows = [dict(row) for row in conn.execute(
             "SELECT id,doi,arxiv,pdf_url,crossref FROM papers WHERE (doi IS NOT NULL OR arxiv IS NOT NULL) "
-            f"{condition} ORDER BY id", ()
+            f"{condition} ORDER BY id", params
         )]
     if not force:
         cached = store.cache_entries(["s2:" + scholar_id(row) for row in rows])

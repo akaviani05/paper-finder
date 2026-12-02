@@ -391,6 +391,9 @@ dialog::backdrop { background: #172a1c51; }
 .dialog-heading, .dialog-actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .dialog-heading h2 { font-size: 22px; letter-spacing: -.025em; }
 .dialog-actions { justify-content: flex-end; }
+.sync-tools { display: flex; flex-wrap: wrap; gap: 8px; }
+.sync-create { justify-self: start; }
+.sync-token { font-family: ui-monospace, monospace; }
 .selected-tags { display: flex; flex-wrap: wrap; gap: 6px; }
 .selected-tags .tag-button {
   display: inline-flex; align-items: center; gap: 6px; min-height: 28px;

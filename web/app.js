@@ -74,7 +74,7 @@ function renderNav() {
           <i class="source-dot"></i><span>${esc(source.label)}</span></button>`).join('')}</div>`;
   $('mode').innerHTML = `<div class="mode-icon">${icon(adapter.static ? 'file-text' : adapter.offline ? 'wifi-off' : 'globe', 16)}</div>
     <div><strong>${adapter.static ? 'Library snapshot' : adapter.offline ? 'Offline mode' : 'Server workspace'}</strong>
-    <small>${adapter.static ? 'Edits stay in this browser' : adapter.offline ? 'Stored on this device' : 'Shared library'}</small></div>`;
+    <small>${adapter.static ? 'Edits stay in this browser' : adapter.token ? 'Token library' : 'Shared library'}</small></div>`;
 }
 
 const activeSource = () => app.overview.sources.find(source => source.id === app.source);
@@ -539,7 +539,7 @@ async function queue(promise, watch = {}) {
   return result;
 }
 
-function showDialog(title, body, submitLabel, handler) {
+function showDialog(title, body, submitLabel, handler, {lock = false} = {}) {
   const dialog = $('dialog');
   dialog.innerHTML = `<form id="dialog-form" class="stack"><div class="dialog-heading">
     <h2 id="dialog-title">${title}</h2><button class="icon-button" type="button" data-action="close-dialog" aria-label="Close dialog">${icon('x', 20)}</button>
@@ -547,18 +547,88 @@ function showDialog(title, body, submitLabel, handler) {
     <div class="dialog-actions">${action('Cancel', '', 'close-dialog')}<button class="button primary">${submitLabel}</button></div></form>`;
   dialog.setAttribute('aria-labelledby', 'dialog-title');
   dialog.showModal();
-  $('dialog-form').addEventListener('submit', async event => {
+  const form = $('dialog-form');
+  form.addEventListener('submit', async event => {
     event.preventDefault();
     const button = event.submitter;
+    if (form.dataset.pending) return;
     if (button) button.disabled = true;
+    if (lock) {
+      form.dataset.pending = 'true';
+      for (const control of form.querySelectorAll('button[type="button"]')) control.disabled = true;
+    }
     try {
-      await handler(Object.fromEntries(new FormData(event.currentTarget)));
-      dialog.close();
+      if (await handler(Object.fromEntries(new FormData(form))) !== false) dialog.close();
     } catch (error) {
       $('dialog-error').textContent = error.message;
       $('dialog-error').hidden = false;
-    } finally { if (button) button.disabled = false; }
+    } finally {
+      if (button) button.disabled = false;
+      if (lock) {
+        delete form.dataset.pending;
+        for (const control of form.querySelectorAll('button[type="button"]')) control.disabled = false;
+      }
+    }
   });
+}
+
+function checkSyncSwitch() {
+  if (saving) throw new Error('Wait for the current paper to finish saving.');
+  if (app.notes.size) throw new Error('Save your draft notes before switching libraries.');
+}
+
+function syncDialog() {
+  if (adapter.token) {
+    showDialog('Sync library', `<p class="hint">Changes are saved to this server as you work.
+      Use the same token on another device to open this library.</p>
+      <label>Sync token<input id="sync-secret" type="password" class="sync-token" readonly></label>
+      <div class="sync-tools">${action('Show token', '', 'show-sync-token')}
+        ${action('Sync now', 'refresh-cw', 'refresh-sync')}</div>`, 'Sign out', () => {
+      checkSyncSwitch();
+      adapter.rememberToken(null);
+      location.reload();
+    }, {lock: true});
+    $('sync-secret').value = adapter.token;
+    return;
+  }
+  showDialog('Sync library', `<p class="hint">Use a token to sync saved papers, notes, likes, and tags across devices.</p>
+    <label>Sync token<input id="sync-secret" name="token" type="password" required maxlength="100"
+      autocomplete="off" spellcheck="false" autofocus></label>
+    ${action('Create a token', '', 'create-sync-token', 'text-button sync-create')}`, 'Sign in', async data => {
+    checkSyncSwitch();
+    await adapter.signIn(data.token.trim());
+    location.reload();
+  }, {lock: true});
+  const field = $('sync-secret');
+  field.addEventListener('input', () => { $('dialog-error').hidden = true; });
+}
+
+function createSyncDialog() {
+  $('dialog').close();
+  let token;
+  showDialog('Create a sync token', `<div id="sync-create-content" class="stack">
+    <p class="hint">You’ll use this token to open your library on other devices.</p>
+    <label class="checkbox"><input type="checkbox" name="copy_library" checked> Copy the current shared library</label>
+    </div>`, 'Create token', async data => {
+    checkSyncSwitch();
+    if (!token) {
+      ({token} = await adapter.createToken(data.copy_library === 'on'));
+      $('dialog-title').textContent = 'Save your sync token';
+      $('dialog-error').hidden = true;
+      $('sync-create-content').innerHTML = `<p class="hint">Keep this token somewhere safe.
+        Anyone with it can open and edit this library.</p>
+        <label>Sync token<input id="sync-secret" class="sync-token" readonly></label>
+        <div class="sync-tools">${action('Copy token', '', 'copy-sync-token')}</div>`;
+      const field = $('sync-secret');
+      field.value = token;
+      field.focus();
+      field.select();
+      $('dialog-form').querySelector('.primary').textContent = 'Start syncing';
+      return false;
+    }
+    adapter.rememberToken(token);
+    location.reload();
+  }, {lock: true});
 }
 
 function tagsDialog(paper) {
@@ -671,6 +741,27 @@ async function changePaper(paper, patch, message) {
 }
 
 const actions = {
+  'sync-library': syncDialog,
+  'create-sync-token': createSyncDialog,
+  'show-sync-token': button => {
+    const field = $('sync-secret');
+    const reveal = field.type === 'password';
+    field.type = reveal ? 'text' : 'password';
+    button.querySelector('span').textContent = reveal ? 'Hide token' : 'Show token';
+  },
+  'copy-sync-token': async button => {
+    const field = $('sync-secret');
+    field.focus();
+    field.select();
+    if (navigator.clipboard) {
+      await navigator.clipboard.writeText(field.value);
+      button.querySelector('span').textContent = 'Copied';
+    }
+  },
+  'refresh-sync': () => {
+    checkSyncSwitch();
+    location.reload();
+  },
   navigate: button => changeView(button.dataset.view, Number(button.dataset.id)),
   catalog: () => changeView('catalog'),
   select: button => openPaper(Number(button.dataset.id), true),
@@ -742,7 +833,8 @@ document.addEventListener('click', event => {
 
 document.addEventListener('input', event => {
   if (event.target.id !== 'paper-notes' || !app.detail) return;
-  app.notes.set(app.detail.id, event.target.value);
+  if (event.target.value === (app.detail.notes ?? '')) app.notes.delete(app.detail.id);
+  else app.notes.set(app.detail.id, event.target.value);
   const submit = $('notes-form').querySelector('button');
   submit.disabled = event.target.value === (app.detail.notes ?? '');
 });
@@ -816,11 +908,20 @@ $('menu-button').innerHTML = icon('menu', 21);
 $('menu-button').onclick = () => {
   $('menu-button').setAttribute('aria-expanded', String($('sidebar').classList.toggle('opened')));
 };
+$('dialog').addEventListener('cancel', event => {
+  if ($('dialog-form')?.dataset.pending) event.preventDefault();
+});
 
 async function initialize() {
   try {
     adapter = await connect();
     await refreshOverview();
+    if (adapter.token_sync) {
+      const button = $('sync-button');
+      button.innerHTML = icon(adapter.token ? 'check' : 'refresh-cw', 16) +
+        `<span>${adapter.token ? 'Synced' : 'Sync'}</span>`;
+      button.hidden = false;
+    }
     changeView('library');
     app.initialized = true;
     updateJobs();

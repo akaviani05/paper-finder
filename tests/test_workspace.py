@@ -264,6 +264,55 @@ class WorkspaceTest(unittest.TestCase):
         empty = self.store.list({"q": "missing", "page": 10})
         self.assertEqual((0, 1, []), (empty["count"], empty["page"], empty["items"]))
 
+    def test_token_libraries_isolate_and_persist_reading_data(self):
+        paper_id = add_paper(self.store, self.client, {"title": "Graph theory"})
+        self.store.change(paper_id, {"notes": "Shared note", "tags": ["Shared"], "liked": True})
+        token = self.store.create_sync(copy_library=True)
+        first_id = self.store.workspace_for_token(token)
+        first = self.store.for_workspace(first_id)
+        second = self.store.for_workspace(self.store.workspace_for_token(self.store.create_sync()))
+        self.assertIsNone(self.store.workspace_for_token("pf_" + "0" * 43))
+        with self.store.connection() as conn:
+            self.assertEqual(hashlib.sha256(token.encode()).hexdigest(), conn.execute(
+                "SELECT token_hash FROM sync_workspaces WHERE id=?", (first_id,)).fetchone()[0])
+
+        self.assertEqual("Shared note", first.paper(paper_id)["notes"])
+        self.assertEqual("", second.paper(paper_id)["notes"])
+        self.assertEqual([], second.paper(paper_id)["tags"])
+        self.assertEqual(0, second.overview()["counts"]["library"])
+        first.change(paper_id, {"status": "reading", "notes": "Token note", "tags": ["Private"]})
+        self.assertEqual(["Private"], first.overview()["tags"])
+        self.assertEqual(["Shared"], self.store.overview()["tags"])
+        self.assertEqual([paper_id], [p["id"] for p in first.list({
+            "q": "graph", "scope": "liked", "tag": "private", "sort": "added",
+        })["items"]])
+        self.assertEqual(0, second.list({"q": "graph", "scope": "liked"})["count"])
+        self.assertEqual(1, second.list({"scope": "catalog", "status": "unread"})["count"])
+
+        reopened = Store(self.store.path)
+        synced = reopened.for_workspace(reopened.workspace_for_token(token))
+        paper = synced.paper(paper_id)
+        self.assertEqual(("Token note", "reading", 1), (paper["notes"], paper["status"], paper["liked"]))
+        synced.change(paper_id, {"saved": False, "liked": False, "notes": "", "tags": []})
+        self.assertEqual(0, first.overview()["counts"]["library"])
+        self.assertEqual([], first.paper(paper_id)["tags"])
+        self.assertEqual("Shared note", self.store.paper(paper_id)["notes"])
+
+    def test_token_adds_and_discovery_saves_stay_in_the_token_library(self):
+        user = self.store.for_workspace(self.store.workspace_for_token(self.store.create_sync()))
+        manual_id = add_paper(user, self.client, {"title": "Manual entry"})
+        [found_id] = self.store.add([{"title": "A discovery", "doi": "10.9999/discovery"}])
+        params = {"provider": "dblp"}
+        job = user.queue("discover", params)
+        self.assertNotEqual(job, self.store.queue("discover", params))
+        self.assertEqual((job, "discover", params, user.workspace), self.store.claim(include_workspace=True))
+        user.finish_discovery([found_id], job, save=True)
+        self.assertEqual({manual_id, found_id}, {p["id"] for p in user.list({})["items"]})
+        self.assertEqual(0, self.store.list({})["count"])
+        self.assertEqual([job], [item["id"] for item in user.jobs()])
+        self.assertEqual(0, self.store.list({"scope": "job", "job": job})["count"])
+        self.assertEqual(1, user.list({"scope": "job", "job": job})["count"])
+
     def test_portable_snapshot_omits_private_state_by_default(self):
         paper_id = add_paper(self.store, self.client, {"title": "Graph theory"})
         self.store.change(paper_id, {"notes": "Private notes", "liked": True})

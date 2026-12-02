@@ -11,7 +11,7 @@ Requires Python 3.10+ with SQLite FTS5. Install curl if you want to download the
 python -m paperfinder serve
 ~~~
 
-Open http://127.0.0.1:8765. Setup asks whether to add example computer science sources and download the DBLP snapshot. For a fresh library in another field, skip both and add your own sources in the app. You can also run the installer as `python -m paperfinder setup`.
+Open http://127.0.0.1:8765 on the server, or use its network address from another device. Setup asks whether to add example computer science sources and download the DBLP snapshot. For a fresh library in another field, skip both and add your own sources in the app. You can also run the installer as `python -m paperfinder setup`.
 
 ## Usage
 

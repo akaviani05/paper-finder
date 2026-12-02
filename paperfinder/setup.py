@@ -111,4 +111,4 @@ def setup(store, directory, *, offline=False, proxy=None, download_dblp=None, ex
         print(f"Verified DBLP snapshot: {download_snapshot(directory, proxy)}")
     print(f"Workspace database: {store.path}")
     print("Start PaperFinder with: python -m paperfinder serve")
-    print("Open http://127.0.0.1:8765")
+    print("Open http://127.0.0.1:8765 on this machine, or use its network address from another device.")

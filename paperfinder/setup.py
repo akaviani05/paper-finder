@@ -61,8 +61,11 @@ def download_schema(archive, proxy):
 def matches_checksum(path, expected):
     if not path.is_file():
         return False
+    digest = hashlib.md5()
     with path.open("rb") as stream:
-        return hashlib.file_digest(stream, "md5").hexdigest() == expected
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest() == expected
 
 
 def download_snapshot(directory, proxy=None):

@@ -15,7 +15,7 @@ from .providers import ProviderError
 MAX_PDF = 64 * 1024 * 1024
 CHUNK = 64 * 1024
 MAX_LANDING_PAGE = 1024 * 1024
-SCIHUB_ORIGIN = "https://sci-hub.se"
+SCIHUB_ORIGINS = "https://sci-hub.ren,https://sci-hub.ru"
 # These public hosts can be resolved by the configured HTTP proxy when the
 # machine has no external DNS. Other hosts require local validation and pinning.
 PROXY_DNS_HOSTS = {
@@ -33,7 +33,7 @@ def public_endpoint(host, proxy=None):
     try:
         addresses = [row[4][0] for row in socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)]
     except OSError as error:
-        raise ProviderError("Could not resolve the PDF host.") from error
+        raise ProviderError(f"Could not resolve {host}.") from error
     if not addresses or any(not ipaddress.ip_address(address).is_global or
                             ipaddress.ip_address(address).is_multicast for address in addresses):
         raise ProviderError("PDF host must resolve to a public address.")
@@ -154,15 +154,15 @@ def cache_pdf(store, client, paper_id):
     paper = store.paper(paper_id)
     store.pdf_dir.mkdir(parents=True, exist_ok=True)
     target = store.pdf_dir / f"{paper_id}.pdf"
-    last_error = None
+    failures = []
     seen = set()
 
     def try_urls(urls, *, scihub=False):
-        nonlocal last_error
         for url in filter(None, urls):
-            if url in seen or (not scihub and len(seen) >= 5):
+            attempt = (url, scihub)
+            if attempt in seen or (not scihub and len(seen) >= 5):
                 continue
-            seen.add(url)
+            seen.add(attempt)
             try:
                 with tempfile.NamedTemporaryFile(dir=store.pdf_dir) as temporary:
                     # Publish the verified file atomically on the same filesystem.
@@ -175,7 +175,8 @@ def cache_pdf(store, client, paper_id):
                 store.mark_pdf(paper_id)
                 return True
             except (ProviderError, OSError, ValueError, http.client.HTTPException) as error:
-                last_error = error
+                host = urlsplit(url).hostname if http_url(url) else "Invalid URL"
+                failures.append(f"{host}: {error}")
         return False
 
     def known_urls():
@@ -191,11 +192,12 @@ def cache_pdf(store, client, paper_id):
         client.enrich([paper])
         if try_urls(known_urls()) or try_urls(client.unpaywall_urls(paper["doi"])):
             return target
-    mirror = os.environ.get("PAPERFINDER_SCIHUB_URL", SCIHUB_ORIGIN).rstrip("/")
-    if mirror and paper["doi"]:
-        url = f'{mirror}/{quote(paper["doi"], safe="/")}'
-        if try_urls((url,), scihub=True):
+    if paper["doi"]:
+        mirrors = os.environ.get("PAPERFINDER_SCIHUB_URL", SCIHUB_ORIGINS).split(",")
+        identifier = quote(paper["doi"], safe="/")
+        if try_urls((f"{mirror.strip().rstrip('/')}/{identifier}" for mirror in mirrors if mirror.strip()),
+                    scihub=True):
             return target
-    if last_error:
-        raise ProviderError(f"Could not cache the PDF. {last_error}")
+    if failures:
+        raise ProviderError("Could not cache the PDF. " + " ".join(dict.fromkeys(failures)))
     raise ProviderError("No accessible PDF URL found. Add a direct HTTPS PDF URL and retry.")

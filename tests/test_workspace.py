@@ -222,13 +222,16 @@ class WorkspaceTest(unittest.TestCase):
             attempts.append(url)
             if not scihub:
                 raise ProviderError("PDF unavailable.")
+            if url.startswith("https://offline.example/"):
+                raise ProviderError("Could not resolve offline.example.")
             target.write(b"%PDF-1.6\n%%EOF")
 
-        with (patch.dict("os.environ", {"PAPERFINDER_SCIHUB_URL": "https://mirror.example/"}),
+        with (patch.dict("os.environ", {"PAPERFINDER_SCIHUB_URL": "https://offline.example, https://mirror.example/"}),
               patch.object(client, "enrich"), patch.object(client, "unpaywall_urls", return_value=open_urls),
               patch("paperfinder.downloads.fetch_pdf", side_effect=download)):
             result = cache_pdf(self.store, client, paper_id)
         self.assertEqual(["https://publisher.example/missing.pdf", *open_urls,
+                          "https://offline.example/10.9999/test%23v2",
                           "https://mirror.example/10.9999/test%23v2"], attempts)
         self.assertEqual(b"%PDF-1.6\n%%EOF", result.read_bytes())
 

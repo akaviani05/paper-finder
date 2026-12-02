@@ -26,7 +26,7 @@ A plain first run creates a database and four example DBLP sources. The installe
 | `--s2-delay SECONDS` or `PAPERFINDER_S2_DELAY` | Set the minimum seconds between Semantic Scholar requests in a workspace. Finite values from 1 to 120 seconds are accepted. |
 | `SEMANTIC_SCHOLAR_API_KEY` | Optional API key for Semantic Scholar. PaperFinder supplies it as a request header. |
 | `--email ADDRESS` or `PAPERFINDER_EMAIL` | Identify Crossref requests and enable Unpaywall lookups. |
-| `PAPERFINDER_SCIHUB_URL` | Set the HTTPS Sci-Hub mirror used as the last PDF source for papers with a DOI. Defaults to `https://sci-hub.se`. Set an empty value to disable it. |
+| `PAPERFINDER_SCIHUB_URL` | Set one HTTPS Sci-Hub mirror or a comma-separated list to try in order after the open PDF sources for a paper with a DOI. The defaults are `https://sci-hub.ren` and `https://sci-hub.ru`. Set an empty value to disable this fallback. |
 
 Global flags go before the command. `serve` also accepts `--proxy` and `--s2-delay` after the command name. `setup` also accepts `--proxy` and `--db` after its command name. Keep API keys in the host environment or service manager's secret configuration. Use the same Semantic Scholar delay for the CLI and server when they share a workspace.
 

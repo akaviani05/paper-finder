@@ -105,12 +105,23 @@ class Store:
                 conn.execute("ALTER TABLE jobs ADD COLUMN workspace INTEGER REFERENCES sync_workspaces")
             conn.execute("CREATE INDEX IF NOT EXISTS jobs_workspace ON jobs(workspace, id)")
 
+    def create_browser_workspace(self):
+        return self._create_workspace(copy_saved=True)
+
     def create_sync(self, *, copy_library=False):
+        return self._create_workspace(copy_library=copy_library)
+
+    def _create_workspace(self, *, copy_saved=False, copy_library=False):
         token = "pf_" + secrets.token_urlsafe(32)
         with self.connection(write=True) as conn:
             workspace = conn.execute("INSERT INTO sync_workspaces(token_hash) VALUES (?)",
                                      (sha256(token.encode()).hexdigest(),)).lastrowid
-            if copy_library:
+            if copy_saved:
+                conn.execute("""
+                    INSERT INTO sync_papers(workspace,paper_id,saved,added)
+                    SELECT ?,id,1,added FROM papers WHERE saved=1
+                """, (workspace,))
+            elif copy_library and self.workspace is None:
                 conn.execute("""
                     INSERT INTO sync_papers(workspace,paper_id,saved,liked,status,notes,added)
                     SELECT ?,id,saved,liked,status,notes,added FROM papers
@@ -121,6 +132,15 @@ class Store:
                     INSERT INTO sync_tags(workspace,paper_id,name,color)
                     SELECT ?,pt.paper_id,t.name,t.color FROM paper_tags pt JOIN tags t ON t.name=pt.tag
                 """, (workspace,))
+            elif copy_library:
+                conn.execute("""
+                    INSERT INTO sync_papers(workspace,paper_id,saved,liked,status,notes,added)
+                    SELECT ?,paper_id,saved,liked,status,notes,added FROM sync_papers WHERE workspace=?
+                """, (workspace, self.workspace))
+                conn.execute("""
+                    INSERT INTO sync_tags(workspace,paper_id,name,color)
+                    SELECT ?,paper_id,name,color FROM sync_tags WHERE workspace=?
+                """, (workspace, self.workspace))
         return token
 
     def workspace_for_token(self, token):

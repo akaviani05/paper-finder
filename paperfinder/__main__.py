@@ -97,6 +97,8 @@ def parser():
     citations.add_argument("--force", action="store_true", help="Bypass the Semantic Scholar cache.")
     pdf = command("pdf", "Find or download a paper PDF by its numeric ID.")
     pdf.add_argument("id", type=int)
+    sync = command("create-sync", "Create a sync token from the server's command line.")
+    sync.add_argument("--copy-library", action="store_true", help="Copy saved papers and annotations from the CLI library.")
     static = command("build-static", "Prepare GitHub Pages files.")
     static.add_argument("directory", type=Path, nargs="?", default=PROJECT / "dist")
     static.add_argument("--include-state", action="store_true")
@@ -179,6 +181,8 @@ def run(cli, args, store, client):
         return 2 if result.get("warning") else 0
     elif args.command == "pdf":
         print(cache_pdf(store, client, args.id))
+    elif args.command == "create-sync":
+        print(store.create_sync(copy_library=args.copy_library))
     elif args.command == "build-static":
         count = build(store, args.directory, include_state=args.include_state)
         print(f"Exported {count:,} papers to {writable_path(args.directory)}")

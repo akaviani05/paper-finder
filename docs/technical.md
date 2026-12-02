@@ -58,7 +58,7 @@ python -m paperfinder --db /var/lib/paperfinder/library.sqlite3 serve \
   --host 0.0.0.0 --port 8765 --public-origin https://papers.example.org
 ~~~
 
-The app has a shared library and no accounts. Anyone with access to that instance can edit it. Use a network boundary or access controls at your reverse proxy if you want a private deployment. Keep the SQLite database and PDF directory on durable storage. The database holds your annotations and jobs, and new PDFs live in a sibling directory ending in `.pdfs`. Include both in a backup. The DBLP index can be rebuilt from the XML and DTD.
+The app shares its catalog, sources, and PDFs across browser and sync libraries. Each library has its own saved papers, reading state, and jobs. Use a network boundary or access controls at your reverse proxy if you want a private deployment. Keep the SQLite database and PDF directory on durable storage. The database holds your annotations and jobs, and new PDFs live in a sibling directory ending in `.pdfs`. Include both in a backup. The DBLP index can be rebuilt from the XML and DTD.
 
 ### GitHub Pages
 

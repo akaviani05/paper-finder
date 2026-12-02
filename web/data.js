@@ -1,6 +1,7 @@
 const prefix = new URL('.', location.href);
 const key = 'paperfinder:' + prefix.pathname + ':v1';
 const syncKey = key + ':sync';
+const browserKey = key + ':browser';
 const indexedTerms = new Map();
 const normalize = value => String(value ?? '').normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase();
 const tokens = value => normalize(value).match(/[\p{L}\p{N}]+/gu) || [];
@@ -170,42 +171,59 @@ function staticAdapter(snapshot) {
   };
 }
 
+function rememberToken(storageKey, token) {
+  try {
+    if (token) localStorage.setItem(storageKey, token);
+    else localStorage.removeItem(storageKey);
+  } catch { throw new Error('Enable browser storage to keep your library.'); }
+}
+
+async function restoreToken(storageKey) {
+  const token = localStorage.getItem(storageKey);
+  if (!token) return null;
+  try {
+    await fetchJSON('api/sync', {token});
+    return token;
+  } catch (error) {
+    if (error.status !== 401) throw error;
+    if (localStorage.getItem(storageKey) === token) rememberToken(storageKey, null);
+    return null;
+  }
+}
+
+async function browserToken() {
+  const restore = async () => {
+    const saved = await restoreToken(browserKey);
+    if (saved) return saved;
+    const {token} = await fetchJSON('api/browser', {method: 'POST'});
+    const concurrent = localStorage.getItem(browserKey);
+    if (concurrent) return concurrent;
+    rememberToken(browserKey, token);
+    return token;
+  };
+  return navigator.locks ? navigator.locks.request(browserKey, restore) : restore();
+}
+
 export async function connect() {
   const runtime = await fetchJSON('runtime.json');
   if (runtime.mode === 'static') {
     const snapshot = await fetchJSON('library.json');
     return {...staticAdapter(snapshot), offline: true, static: true};
   }
-  let token;
-  if (runtime.token_sync) {
-    try { token = localStorage.getItem(syncKey); } catch { /* Storage is optional for the shared library. */ }
-    if (token) {
-      try { await fetchJSON('api/sync', {token}); }
-      catch (error) {
-        if (error.status !== 401) throw error;
-        localStorage.removeItem(syncKey);
-        token = null;
-      }
-    }
-  }
-  const request = (url, options) => fetchJSON(url, {...options, token});
+  const token = await restoreToken(syncKey);
+  const workspaceToken = token || await browserToken();
+  const request = (url, options) => fetchJSON(url, {...options, token: workspaceToken});
   const post = (url, body = {}) => request(url, {method: 'POST', body});
   const patch = (url, body) => request(url, {method: 'PATCH', body});
-  function rememberToken(value) {
-    try {
-      if (value) localStorage.setItem(syncKey, value);
-      else localStorage.removeItem(syncKey);
-    } catch { throw new Error('Enable browser storage to use a sync token.'); }
-  }
   return {
     ...runtime, static: false,
     token,
     createToken: copyLibrary => post('api/sync', {copy_library: copyLibrary}),
     signIn: async value => {
       await fetchJSON('api/sync', {token: value});
-      rememberToken(value);
+      rememberToken(syncKey, value);
     },
-    rememberToken,
+    rememberToken: value => rememberToken(syncKey, value),
     overview: () => request('api/overview'),
     list: (config, signal) => request('api/papers?' + new URLSearchParams(Object.entries(config)
       .filter(([, value]) => value !== '' && value !== null && value !== undefined && value !== false)), {signal}),

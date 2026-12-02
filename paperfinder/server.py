@@ -200,18 +200,22 @@ class Handler(BaseHTTPRequestHandler):
         if reading and path == "/runtime.json":
             return self.json({"mode": "server", "offline": client.offline, "local_dblp": bool(client.local_dblp),
                               "token_sync": True})
-        if self.command == "POST" and path == "/api/sync":
-            copy_library = self.data().get("copy_library", False)
-            if type(copy_library) is not bool:
-                raise ValueError("copy_library must be true or false.")
-            return self.json({"token": store.create_sync(copy_library=copy_library)}, HTTPStatus.CREATED)
+        if self.command == "POST" and path == "/api/browser":
+            return self.json({"token": store.create_browser_workspace()}, HTTPStatus.CREATED)
+        paper_route = re.fullmatch(r"/api/papers/(\d+)(/pdf)?", path)
         authorization = self.headers.get("Authorization")
-        if path.startswith("/api/") and (authorization is not None or (reading and path == "/api/sync")):
+        public_pdf = reading and paper_route and paper_route[2]
+        if path.startswith("/api/") and (authorization is not None or not public_pdf):
             scheme, _, token = (authorization or "").partition(" ")
             workspace = store.workspace_for_token(token) if scheme.lower() == "bearer" else None
             if workspace is None:
                 return self.error(HTTPStatus.UNAUTHORIZED, "Enter a valid sync token for this server.")
             store = store.for_workspace(workspace)
+        if self.command == "POST" and path == "/api/sync":
+            copy_library = self.data().get("copy_library", False)
+            if type(copy_library) is not bool:
+                raise ValueError("copy_library must be true or false.")
+            return self.json({"token": store.create_sync(copy_library=copy_library)}, HTTPStatus.CREATED)
         if reading and path == "/api/sync":
             return self.json({"connected": True})
         if reading and path == "/api/overview":
@@ -224,7 +228,6 @@ class Handler(BaseHTTPRequestHandler):
             if not paper["title"] and not client.offline:
                 return self.json({"job_id": worker.queue("doi", {"doi": paper["doi"]}, store)}, HTTPStatus.ACCEPTED)
             return self.json(store.paper(add_paper(store, client, data)), HTTPStatus.CREATED)
-        paper_route = re.fullmatch(r"/api/papers/(\d+)(/pdf)?", path)
         if paper_route:
             paper_id = integer(paper_route[1], minimum=1)
             if paper_route[2]:

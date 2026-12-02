@@ -40,10 +40,12 @@ Use your own proxy URL when needed. The STOC example uses the local DBLP snapsho
 
 ## Sync across devices
 
-Open **Sync → Create a token** to start a token library. Leave **Copy the current shared library** checked to bring over existing saved papers, reading status, notes, likes, and tags, or clear it to start with an empty library. Save the token and select **Start syncing**.
+Open **Sync → Create a token** to start a token library. Leave **Copy this browser’s library** checked to bring over saved papers, reading status, notes, likes, and tags, or clear it to start with an empty library. Save the token and select **Start syncing**.
 
 On another device, open the same PaperFinder server and choose **Sync → Sign in** with that token. Changes save to SQLite as you work. Select **Synced → Sync now** to refresh an open tab. Anyone with the token can open and edit its library. Use HTTPS when accessing the server remotely.
 
-Each token has its own reading data and job history. The catalog, source definitions, PDF links, and cached PDFs are shared. Browsing without a token opens the shared library, which the CLI also uses. Static snapshots store edits in the current browser.
+Each browser profile starts with the server library’s saved papers and a clean reading state. Its edits are associated with that browser profile until you choose to sync. Signing out restores the browser’s own library. The catalog, source definitions, PDF links, and cached PDFs are shared. Static snapshots store edits in the current browser.
+
+Annotations from the previous shared library remain in the CLI library. To recover them, run `python -m paperfinder create-sync --copy-library` on the server, using the same `--db` option or `PAPERFINDER_DB` setting as the running server, then sign in with the printed token.
 
 See the [technical and hosting guide](docs/technical.md) for deployment, configuration, downloads, citation pacing, and migration.

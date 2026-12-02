@@ -1,4 +1,4 @@
-import {connect} from './data.js';
+import {connect} from './data.js?v=2';
 import {icon} from './icons.js';
 
 const $ = id => document.getElementById(id);
@@ -74,7 +74,7 @@ function renderNav() {
           <i class="source-dot"></i><span>${esc(source.label)}</span></button>`).join('')}</div>`;
   $('mode').innerHTML = `<div class="mode-icon">${icon(adapter.static ? 'file-text' : adapter.offline ? 'wifi-off' : 'globe', 16)}</div>
     <div><strong>${adapter.static ? 'Library snapshot' : adapter.offline ? 'Offline mode' : 'Server workspace'}</strong>
-    <small>${adapter.static ? 'Edits stay in this browser' : adapter.token ? 'Token library' : 'Shared library'}</small></div>`;
+    <small>${adapter.static ? 'Edits stay in this browser' : adapter.token ? 'Token library' : 'Browser library'}</small></div>`;
 }
 
 const activeSource = () => app.overview.sources.find(source => source.id === app.source);
@@ -608,7 +608,7 @@ function createSyncDialog() {
   let token;
   showDialog('Create a sync token', `<div id="sync-create-content" class="stack">
     <p class="hint">You’ll use this token to open your library on other devices.</p>
-    <label class="checkbox"><input type="checkbox" name="copy_library" checked> Copy the current shared library</label>
+    <label class="checkbox"><input type="checkbox" name="copy_library" checked> Copy this browser’s library</label>
     </div>`, 'Create token', async data => {
     checkSyncSwitch();
     if (!token) {

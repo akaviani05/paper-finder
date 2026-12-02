@@ -5,12 +5,14 @@ import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from paperfinder.downloads import cache_pdf, fetch_pdf, public_endpoint
 from paperfinder.legacy import migrate
 from paperfinder.model import dblp_record, doi
 from paperfinder.providers import Client, CROSSREF, S2, ProviderError, SemanticScholarRateLimitError, crossref_batches
+from paperfinder.server import Handler
 from paperfinder.service import add_paper, discover, perform_job
 from paperfinder.snapshot import build
 from paperfinder.store import Store
@@ -300,6 +302,42 @@ class WorkspaceTest(unittest.TestCase):
         self.assertEqual(0, first.overview()["counts"]["library"])
         self.assertEqual([], first.paper(paper_id)["tags"])
         self.assertEqual("Shared note", self.store.paper(paper_id)["notes"])
+
+    def test_browser_workspaces_start_clean_and_sync_their_own_state(self):
+        paper_id = add_paper(self.store, self.client, {"title": "Graph theory"})
+        self.store.change(paper_id, {"notes": "Legacy note", "tags": ["Legacy"], "liked": True})
+
+        def request(method, path, *, token=None, data=None, options=None):
+            handler = object.__new__(Handler)
+            handler.server = SimpleNamespace(store=self.store, client=self.client, worker=None)
+            handler.command = method
+            handler.headers = {"Authorization": f"Bearer {token}"} if token else {}
+            handler.data = lambda: data
+            handler.json = lambda payload, code=200: (code, payload)
+            handler.error = lambda code, message: (code, message)
+            return handler.route(path, options or {})
+
+        first = request("POST", "/api/browser")[1]["token"]
+        path = f"/api/papers/{paper_id}"
+        patch = {"notes": "Browser note", "tags": ["Browser"], "liked": True}
+        self.assertEqual(200, request("PATCH", path, token=first, data=patch)[0])
+
+        second = request("POST", "/api/browser")[1]["token"]
+        overview = request("GET", "/api/overview", token=second)[1]
+        self.assertEqual((1, 0, []), (overview["counts"]["library"], overview["counts"]["liked"], overview["tags"]))
+        paper = request("GET", path, token=second)[1]
+        self.assertEqual((0, "", []), (paper["liked"], paper["notes"], paper["tags"]))
+        liked = request("GET", "/api/papers", token=second, options={"scope": "liked"})[1]
+        self.assertEqual([], liked["items"])
+
+        self.assertEqual("Browser note", request("GET", path, token=first)[1]["notes"])
+        self.assertEqual(401, request("GET", path)[0])
+        self.assertEqual(401, request("POST", "/api/sync", data={"copy_library": True})[0])
+        synced = request("POST", "/api/sync", token=first, data={"copy_library": True})[1]["token"]
+        paper = request("GET", path, token=synced)[1]
+        self.assertEqual((1, "Browser note", ["Browser"]),
+                         (paper["liked"], paper["notes"], [tag["name"] for tag in paper["tags"]]))
+        self.assertEqual("Legacy note", self.store.paper(paper_id)["notes"])
 
     def test_token_adds_and_discovery_saves_stay_in_the_token_library(self):
         user = self.store.for_workspace(self.store.workspace_for_token(self.store.create_sync()))

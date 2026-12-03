@@ -341,8 +341,15 @@ class WorkspaceTest(unittest.TestCase):
 
     def test_token_adds_and_discovery_saves_stay_in_the_token_library(self):
         user = self.store.for_workspace(self.store.workspace_for_token(self.store.create_sync()))
+        query = {"q": "man ent", "sort": "title", "size": 1, "page": 99}
+        self.assertEqual({"items": [], "count": 0, "size": 1, "page": 1}, user.list(query))
         manual_id = add_paper(user, self.client, {"title": "Manual entry"})
-        [found_id] = self.store.add([{"title": "A discovery", "doi": "10.9999/discovery"}])
+        results = user.list(query)
+        self.assertEqual((1, 1, [manual_id]),
+                         (results["count"], results["page"], [p["id"] for p in results["items"]]))
+        self.assertEqual(0, self.store.list(query)["count"])
+        self.assertEqual(1, self.store.list({**query, "scope": "catalog"})["count"])
+        [found_id] = self.store.add([{"title": "A discovery", "doi": "10.9999/found"}])
         params = {"provider": "dblp"}
         job = user.queue("discover", params)
         self.assertNotEqual(job, self.store.queue("discover", params))
@@ -353,6 +360,10 @@ class WorkspaceTest(unittest.TestCase):
         self.assertEqual([job], [item["id"] for item in user.jobs()])
         self.assertEqual(0, self.store.list({"scope": "job", "job": job})["count"])
         self.assertEqual(1, user.list({"scope": "job", "job": job})["count"])
+        self.assertEqual([found_id], [p["id"] for p in user.list({"q": "disc"})["items"]])
+        self.store.add([{"title": "An updated title", "doi": "10.9999/found"}])
+        self.assertEqual(0, user.list({"q": "disc"})["count"])
+        self.assertEqual([found_id], [p["id"] for p in user.list({"q": "updated tit"})["items"]])
 
     def test_portable_snapshot_omits_private_state_by_default(self):
         paper_id = add_paper(self.store, self.client, {"title": "Graph theory"})

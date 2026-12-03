@@ -29,7 +29,6 @@ ORDER = {
     "added": "p.added DESC, p.id DESC",
 }
 LOCAL_DBLP_JOB = "kind='discover' AND json_extract(params,'$.provider')='dblp'"
-MATERIALIZED = "MATERIALIZED" if sqlite3.sqlite_version_info >= (3, 35) else ""
 SYNC_TOKEN = re.compile(r"pf_[A-Za-z0-9_-]{43}")
 
 
@@ -203,7 +202,6 @@ class Store:
         page = integer(options.get("page"), 1, 1)
         words = search_terms(bounded_text(options.get("q", ""), 400, "Search"))[:25]
         conditions, params = [], []
-        table = "papers AS p"
         state_join = ""
         state_params = ()
         saved, liked, status_field, added = "p.saved", "p.liked", "p.status", "p.added"
@@ -213,10 +211,10 @@ class Store:
             saved, liked = "coalesce(s.saved,0)", "coalesce(s.liked,0)"
             status_field, added = "coalesce(s.status,'unread')", "s.added"
         if words:
-            table = "paper_search JOIN papers AS p ON p.id=paper_search.rowid"
             conditions.append("paper_search MATCH ?")
             params.append(" AND ".join(f'"{word}"*' for word in words))
-        if scope not in ("catalog", "source", "job"):
+        saved_only = scope not in ("catalog", "source", "job")
+        if saved_only:
             conditions.append("s.saved=1" if state_join else "p.saved=1")
         if scope in STATUSES:
             conditions.append(f"{status_field}=?")
@@ -272,11 +270,18 @@ class Store:
         display_order = order.replace("p.added", added)
         with self.connection() as conn:
             if words:
+                # Keep FTS first. A paper-first plan can rerun the prefix search for each saved paper.
+                # Saved views require a state row, so their workspace join can also use CROSS JOIN.
+                match_join = state_join.replace("LEFT JOIN", "CROSS JOIN") if saved_only else state_join
                 # Count and sort the same FTS matches, then read the display fields only for the page.
+                # OFFSET 0 prevents older SQLite planners from flattening the shared match set.
                 extra = {"title": ",p.title", "added": f",{added} AS added"}.get(sort, "")
                 rows = conn.execute(f"""
-                    WITH matches AS {MATERIALIZED} (
-                        SELECT p.id,p.citations,p.year{extra} FROM {table}{state_join}{where}
+                    WITH matches AS (
+                        SELECT p.id,p.citations,p.year{extra}
+                        FROM paper_search CROSS JOIN papers AS p ON p.id=paper_search.rowid
+                        {match_join}{where}
+                        LIMIT -1 OFFSET 0
                     ), total AS (
                         SELECT count(*) AS n FROM matches
                     ), results AS (
@@ -291,11 +296,11 @@ class Store:
                         for row in rows if row["id"] is not None]
             else:
                 conn.execute("BEGIN")
-                count = conn.execute(f"SELECT count(*) FROM {table}{state_join}{where}",
+                count = conn.execute(f"SELECT count(*) FROM papers AS p{state_join}{where}",
                                      (*state_params, *params)).fetchone()[0]
                 offset = min(page - 1, max(0, (count - 1) // size)) * size
                 rows = [dict(row) for row in conn.execute(f"""
-                    SELECT {fields} FROM {table}{state_join}{where} ORDER BY {display_order} LIMIT ? OFFSET ?
+                    SELECT {fields} FROM papers AS p{state_join}{where} ORDER BY {display_order} LIMIT ? OFFSET ?
                 """, (*state_params, *params, size, offset))]
             page = min(page, max(1, (count + size - 1) // size))
             return {"items": rows, "count": count, "size": size, "page": page}
